@@ -100,7 +100,7 @@ summary.ConScapeRtools_design <- function(object, ...) {
       diagnostic_value("proximity_at_effective_trim")
     ),
     description = c(
-      "Exponential distance-decay numerator for run_conscape()",
+      "Exponential distance-decay scale in cost units for run_conscape()",
       "Randomized shortest-path theta used during calibration",
       "Suggested minimum interior tile width",
       "Suggested minimum tile overlap and mosaic trim width",
@@ -240,8 +240,13 @@ summary.ConScapeRtools_prep <- function(object, ...) {
   n_tiles <- length(object$tile_num)
   n_polygons <- if (inherits(object$cs_tiles, "SpatVector")) nrow(object$cs_tiles) else NA_integer_
   validation <- object$tile_validation
-  n_bad <- if (is.list(validation) && !is.null(validation$n_bad)) validation$n_bad else NA_integer_
-
+  n_bad <- if (!is.null(object$tile_diagnostics$written)) {
+    sum(!object$tile_diagnostics$written)
+  } else if (is.list(validation) && !is.null(validation$n_bad)) {
+    validation$n_bad
+  } else {
+    NA_integer_
+  }
   out <- data.frame(
     field = c(
       "tiles",

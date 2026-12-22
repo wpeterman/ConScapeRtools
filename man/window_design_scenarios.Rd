@@ -31,8 +31,8 @@ sizes in cells. When \code{NULL} (default), a geometric sweep
 \code{c(1, 1/2, 1/4, 1/8) * design$centersize} is built, snapped to
 multiples of \code{landmark} so coarse-grained target cells stay aligned.
 Explicit candidates are rounded up to multiples of \code{landmark}.
-Candidates smaller than \code{landmark} or larger than the raster are
-dropped.}
+Candidates start at one landmark. When you supply \code{r}, candidates
+exceeding the smaller raster dimension are dropped.}
 
 \item{buffer}{Fixed buffer width in cells (the biological-calibration
 parameter). When \code{NULL} (default), taken from \code{design}. Rounded up to
@@ -62,7 +62,9 @@ graph size.
 \item \code{center_cells}: \code{centersize^2}, retained as RSP targets.
 \item \code{target_cells_after_landmark}: \code{center_cells / landmark^2}, the
 potential number of \code{Z} columns before masking and edge effects.
-\item \code{expected_windows}: approximate tile count over \code{r}.
+\item \code{expected_windows} counts the padded tiles before masking. Without
+\code{r}, the function uses dimensions stored by the design when available.
+It returns \code{NA} when neither input supplies the raster dimensions.
 \item \code{ram_per_window_gb}: storage for one dense source-by-target matrix in
 decimal GB, assuming a fully populated window. Excludes solver workspaces.
 \item \code{total_ram_gb}: \code{workers * ram_per_window_gb}, the system-wide

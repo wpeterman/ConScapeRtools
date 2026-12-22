@@ -36,7 +36,8 @@ uses \code{ConScape.sensitivity_simulation}.}
 ConScape's default.}
 
 \item{target_equal_source}{Logical passed to ConScape. The current
-sensitivity implementation expects target quality to equal source quality.}
+sensitivity implementation requires \code{TRUE}. The runner also checks
+the retained qualities for equality after masking and thresholding.}
 
 \item{require_landmark_one}{Logical. If \code{TRUE} (default),
 \code{\link[=run_conscape]{run_conscape()}} requires \code{landmark = 1L} for sensitivity runs so that
@@ -98,6 +99,19 @@ is available through ConScape but should be interpreted cautiously
 because eigenvalue summaries are intrinsically global. For strict
 correctness, run sensitivity untiled when the landscape fits in a
 single graph.
+
+The current ConScape branch supports analytical movement and cost
+derivatives for \code{"expected_cost"}, and for \code{"survival_probability"} or
+\code{"power_mean_proximity"} at \code{theta = 1}. Analytical survival probability
+also requires \code{theta = 1} for quality. Analytical linked derivatives use
+\code{"minuslog"} or, for \code{"A&C=f(A)"} only, \code{"inverse"}. Use
+\code{method = "simulation"} for other connectivity settings, for reverse
+linkage with inverse costs, or to change the proximity diagonal in
+quality sensitivity or eigenanalysis. Simulation perturbs individual
+nodes or edges and can require many solves. Both methods require a named
+cost transformation for linked derivatives. Reverse linkage excludes
+the odds transformations because their upstream inverses do not recover
+the original affinities.
 }
 \examples{
 sens <- conscape_sensitivity(wrt = c("Q", "A&C=f(A)"))

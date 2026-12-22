@@ -310,6 +310,9 @@ For `criticality`, use direct raster inputs for a landscape-level result or
 create a separate prep with `target_mode = "full"` for tile-local estimates.
 Criticality is not an additive center-target contribution, so center-mode
 prep is rejected. Its connectivity function must be `"expected_cost"`.
+Only retained graph nodes enter the totals before and after removing a cell.
+This keeps missing values in the outer padding from invalidating every
+criticality estimate.
 
 `criticality` is an expensive metric: it recalculates the
 randomized-shortest-path problem with each habitat cell removed in turn, so its
@@ -388,9 +391,9 @@ First, sensitivity requires a ConScape installation that provides
 `ConScape.sensitivity` (analytical) or `ConScape.sensitivity_simulation`. These
 live on the ConScape `sensitivity` branch and are *not* in the default
 registered ConScape package, so a plain `Pkg.add("ConScape")` does not provide
-them. The same branch also
-supplies the `criticality` and `betweenness_qweighted` metrics. Install it once
-per machine with the opt-in helper:
+them. Registered ConScape 0.3.0 already supplies both `criticality` and
+`betweenness_qweighted`. Install the branch in the active Julia environment
+only if you need sensitivity outputs.
 
 ```{r sensitivity-setup, eval=FALSE}
 conscape_sensitivity_setup(jl_home)
@@ -420,6 +423,15 @@ qualities are equal. Because `landmark > 1L` coarse-grains target qualities,
 requested. When using `conscape_prep`, this means preparing the sensitivity
 tiles with `landmark = 1L`. This keeps the target-quality surface aligned with
 the source-quality surface.
+
+For analytical affinity or cost derivatives, use `"expected_cost"` or set
+`theta = 1` with `"survival_probability"` or `"power_mean_proximity"`.
+With negative-log costs both linked directions are available. With inverse
+costs use simulation for the reverse link. For example,
+`conscape_sensitivity("C&A=f(C)", method = "simulation")` perturbs costs
+and recomputes affinities. Test this on a small crop first. The simulation
+can require a separate graph solve for each perturbed edge. See
+`?conscape_sensitivity` for diagonal and transformation restrictions.
 
 Finally, tiled sensitivity is a tile-local approximation. It uses the same tile
 overlap strategy as `btwn` and `fcon`, but sensitivity to movement affinities and
@@ -570,8 +582,10 @@ Before running a large analysis:
 8. Start with the default `metrics` (`connected_habitat` and
    `betweenness_kweighted`) before adding additional metrics or sensitivity.
    Their default expected-cost calculation reuses one sparse factorization
-   and solves at most 128 target columns at once. Other requests can still
-   require full source-by-target matrices, so benchmark memory separately.
+   and solves at most 128 target columns at once. The same limit applies
+   when you add quality-weighted betweenness or choose free energy, survival
+   probability, or power mean proximity. Criticality and sensitivity can
+   still require full matrices, so benchmark those requests separately.
 9. Add sensitivity outputs only after the base workflow is verified and stable.
 10. Compare tiled and untiled runs on a small landscape crop before scaling up.
     The convergence test (`tests/testthat/test-tiled-untiled-convergence.R`)

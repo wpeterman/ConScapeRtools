@@ -73,7 +73,7 @@ when an older ConScape is pinned and \code{Pkg.add} will not move it).}
 \value{
 \code{conscape_julia_start()} and \code{conscape_julia_stop()} return \code{invisible(NULL)}.
 \code{conscape_julia_status()} returns a single logical value indicating whether
-JuliaConnectoR currently reports an active Julia session.
+ConScapeRtools recorded a successful start without a subsequent stop.
 \code{conscape_dev_backend_setup()} returns the normalized Julia project path.
 \code{conscape_sensitivity_setup()} returns, invisibly, the installed ConScape
 version string (e.g. \code{"0.3.0"}).
@@ -92,15 +92,11 @@ process settings such as \code{JULIA_NUM_THREADS} are fixed when Julia starts.
 Restart Julia after changing those settings or after an error that may have
 left Julia state uncertain.
 
-\code{conscape_sensitivity_setup()} installs a ConScape build that provides
-\code{ConScape.sensitivity} and \code{ConScape.sensitivity_simulation} (and the
-\code{criticality} and \code{betweenness_qweighted} metrics) into the \strong{default}
-Julia environment, the same environment \code{\link[=conscape_julia_start]{conscape_julia_start()}} and
-\code{\link[=run_conscape]{run_conscape()}} use. These functions live on the ConScape \code{sensitivity}
-branch and are not part of the default registered ConScape release, so a
-plain \code{Pkg.add("ConScape")} does not
-provide them. Call this helper once per machine before requesting
-sensitivity outputs or the \code{criticality} / \code{betweenness_qweighted} metrics.
+\code{conscape_sensitivity_setup()} installs the ConScape \code{sensitivity} branch
+in the active Julia environment. This build provides
+\code{ConScape.sensitivity} and \code{ConScape.sensitivity_simulation}.
+Registered ConScape 0.3.0 already supplies \code{criticality} and
+\code{betweenness_qweighted}. You need the branch only for sensitivity outputs.
 It is an explicit, opt-in install: ConScapeRtools never installs or swaps
 Julia packages as a side effect of a normal \code{\link[=run_conscape]{run_conscape()}} call.
 

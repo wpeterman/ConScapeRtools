@@ -102,7 +102,7 @@
 #'
 #' Tiles are designed once internally using `make_tiles()` based on the thresholded target
 #' raster, and the same tile geometry is then applied internally to all layers via the
-#' `tile_rast()`. Tile sizes and overlaps are expressed in cell units and
+#' matched tile writer. Tile sizes and overlaps are expressed in cell units and
 #' rounded so that both tile width and overlap are multiples of `landmark`,
 #' which ensures that ConScape's coarse–grained "landmarks" fall on a common
 #' grid when tiles are reassembled.
@@ -121,6 +121,13 @@
 #' * `landmark` – the coarse–graining window size passed in via `landmark`.
 #' * `centersize`, `buffer` – effective landmark-aligned cell counts, not the
 #'   unrounded request. Boundary tile centers may be smaller.
+#' * `target_mode`, `window_units`, `tile_d`, and `target_threshold` record
+#'   the resolved target mode, requested window units, effective center width
+#'   in map units, and applied habitat cutoff.
+#' * `tile_diagnostics` contains one row per planned tile with file names,
+#'   cell counts and a `written` flag. Compare positive target counts before
+#'   and after restricting targets to the center. The prep summary counts
+#'   rows with `written = FALSE` as removed tiles.
 #' * `input_slots` – named paths showing how prepared rasters map to ConScape's
 #'   `target_qualities`, `source_qualities`, and `affinities` slots.
 #'
@@ -233,15 +240,6 @@ conscape_prep <- function(tile_d = NULL,
     }
   }
 
-  # extents
-  if (!all(vapply(rasters, function(x) isTRUE(all.equal(terra::ext(x), terra::ext(r_target))), logical(1)))) {
-    stop("All rasters (r_target, r_mov, r_src) must have the same extent.")
-  }
-  # resolution
-  if (!all(vapply(rasters, function(x) isTRUE(all.equal(terra::res(x), terra::res(r_target))), logical(1)))) {
-    stop("All rasters (r_target, r_mov, r_src) must have the same resolution.")
-  }
-
   resx <- terra::res(r_target)[1]
 
   using_window_args <- !is.null(centersize) || !is.null(buffer)
@@ -289,15 +287,14 @@ conscape_prep <- function(tile_d = NULL,
   }
   validate_conscape_output_dir(asc_dir, clear_dir, conscape_input_sources(rasters))
   if (!dir.exists(asc_dir)) dir.create(asc_dir, recursive = TRUE)
-  asc_dir <- normalizePath(asc_dir)
+  asc_dir <- normalizePath(asc_dir, mustWork = TRUE)
 
-  # if asc_dir already has content and we don't want to clear, stop
-  if (length(list.files(asc_dir, recursive = TRUE)) > 0 && !clear_dir) {
-    stop("asc_dir is not empty. Use clear_dir = TRUE to overwrite existing contents.")
-  }
-
+  # Never expand wildcard characters (including brackets) in a user's path.
   if (clear_dir) {
-    unlink(file.path(asc_dir, "*"), recursive = TRUE, force = TRUE)
+    contents <- list.files(asc_dir, all.files = TRUE, no.. = TRUE, full.names = TRUE)
+    if (length(contents) && unlink(contents, recursive = TRUE, force = TRUE, expand = FALSE) != 0L) {
+      stop("Could not clear asc_dir. Check permissions or open files.", call. = FALSE)
+    }
   }
 
   ## ----- create and write mask (this is what run_conscape expects) -----
@@ -328,7 +325,6 @@ conscape_prep <- function(tile_d = NULL,
 
   tmp <- ensure_tile_id(tile_design$cs_tiles, id_col = NULL)
   tile_design$cs_tiles <- tmp$cs_tiles
-  id_col <- tmp$id_col
 
   ## ----- tile all rasters with the same design -----
   if (progress) cat("Writing matched tile triplets...\n")
@@ -365,15 +361,6 @@ conscape_prep <- function(tile_d = NULL,
   # Subset polygons by row index, not filename-derived IDs
   tile_design$cs_tiles <- tile_design$cs_tiles[val$ok_idx, , drop = FALSE]
   tile_design$tile_num <- tile_design$tile_num[val$ok_idx]
-
-  # Save bookkeeping
-  tile_design$tile_idx <- val$ok_idx
-  tile_design$tile_validation <- list(
-    n_ok  = length(val$ok_idx),
-    n_bad = length(val$bad_idx),
-    bad   = val$bad_files,
-    diagnostics = tile_triplets$diagnostics
-  )
 
   ## ----- write tile polygons for reference -----
   terra::writeVector(tile_design$cs_tiles,

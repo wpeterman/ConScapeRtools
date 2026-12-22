@@ -24,8 +24,8 @@
 #'   `c(1, 1/2, 1/4, 1/8) * design$centersize` is built, snapped to
 #'   multiples of `landmark` so coarse-grained target cells stay aligned.
 #'   Explicit candidates are rounded up to multiples of `landmark`.
-#'   Candidates smaller than `landmark` or larger than the raster are
-#'   dropped.
+#'   Candidates start at one landmark. When you supply `r`, candidates
+#'   exceeding the smaller raster dimension are dropped.
 #' @param buffer Fixed buffer width in cells (the biological-calibration
 #'   parameter). When `NULL` (default), taken from `design`. Rounded up to
 #'   a multiple of `landmark`, with a minimum of `landmark` when it exceeds 1.
@@ -76,7 +76,9 @@
 #' * `center_cells`: `centersize^2`, retained as RSP targets.
 #' * `target_cells_after_landmark`: `center_cells / landmark^2`, the
 #'   potential number of `Z` columns before masking and edge effects.
-#' * `expected_windows`: approximate tile count over `r`.
+#' * `expected_windows` counts the padded tiles before masking. Without
+#'   `r`, the function uses dimensions stored by the design when available.
+#'   It returns `NA` when neither input supplies the raster dimensions.
 #' * `ram_per_window_gb`: storage for one dense source-by-target matrix in
 #'   decimal GB, assuming a fully populated window. Excludes solver workspaces.
 #' * `total_ram_gb`: `workers * ram_per_window_gb`, the system-wide
@@ -164,8 +166,9 @@ window_design_scenarios <- function(r = NULL,
          call. = FALSE)
   }
   validate_nonnegative_scalar(buffer, "buffer")
-  buffer <- as.integer(ceiling(max(buffer, floor(landmark / 2)) / landmark) * landmark)
-  if (is.na(buffer)) stop("buffer is too large.", call. = FALSE)
+  buffer <- ceiling(max(buffer, floor(landmark / 2)) / landmark) * landmark
+  if (buffer > .Machine$integer.max) stop("buffer is too large.", call. = FALSE)
+  buffer <- as.integer(buffer)
 
   if (!is.numeric(workers) || length(workers) != 1L ||
       is.na(workers) || !is.finite(workers) || workers < 1 ||
@@ -193,29 +196,30 @@ window_design_scenarios <- function(r = NULL,
     # aligned, deduplicate, drop anything smaller than the landmark, and
     # keep at most 8 candidates sorted descending.
     snapped <- pmax(landmark, round(raw / landmark) * landmark)
-    centersize <- sort(unique(as.integer(snapped)), decreasing = TRUE)
   } else {
     if (!is.numeric(centersize) || any(is.na(centersize)) ||
         !length(centersize) || any(!is.finite(centersize)) || any(centersize <= 0) ||
         any(centersize > .Machine$integer.max)) {
       stop("`centersize` must be a positive numeric vector.", call. = FALSE)
     }
-    centersize <- sort(unique(as.integer(ceiling(centersize / landmark) * landmark)), decreasing = TRUE)
+    snapped <- ceiling(centersize / landmark) * landmark
   }
+  if (any(snapped > .Machine$integer.max)) {
+    stop("Aligned centersize is too large.", call. = FALSE)
+  }
+  centersize <- sort(unique(as.integer(snapped)), decreasing = TRUE)
 
   ## ---- per-candidate diagnostics ------------------------------------------
+  # Experimental interior-window counts exclude edges. Recover the original
+  # geometry to count externally padded classic tiles, including partial edges.
+  geometry <- if (!is.null(design[["window"]])) design$window$diagnostics else design$diagnostics
+  ncols <- if (!is.null(r)) terra::ncol(r) else geometry$ncol
+  nrows <- if (!is.null(r)) terra::nrow(r) else geometry$nrow
   rows <- lapply(centersize, function(cs) {
-    if (!is.null(r)) {
-      ncols <- terra::ncol(r)
-      nrows <- terra::nrow(r)
-      expected_windows <- ceiling(ncols / cs) * ceiling(nrows / cs)
-    } else if (!is.null(design$diagnostics$expected_windows) &&
-               !is.null(design$centersize)) {
-      # Fall back to scaling the reference window count by area ratio.
-      ref_n <- design$diagnostics$expected_windows
-      expected_windows <- as.integer(round(ref_n * (design$centersize / cs)^2))
+    expected_windows <- if (!is.null(ncols) && !is.null(nrows)) {
+      ceiling(ncols / cs) * ceiling(nrows / cs)
     } else {
-      expected_windows <- NA_integer_
+      NA_integer_
     }
 
     source_window_cells <- (as.numeric(cs) + 2 * buffer)^2

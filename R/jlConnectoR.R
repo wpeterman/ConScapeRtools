@@ -14,6 +14,24 @@ restore_conscape_envvar <- function(name, value) {
   invisible(NULL)
 }
 
+# Re-including identical source invalidates Julia methods on a reused session.
+# Keep one source stamp per helper in each process. Reading the small file also
+# detects local edits that keep the same path, timestamp and length.
+conscape_include <- function(file, workers = NULL) {
+  path <- normalizePath(system.file("extdata", file, package = "ConScapeRtools",
+                                    mustWork = TRUE), winslash = "/")
+  key <- paste0("_csrt_", tools::file_path_sans_ext(file), "_source")
+  prefix <- if (length(workers)) {
+    paste0("@everywhere [1, ", paste(workers, collapse = ", "), "] ")
+  } else ""
+  paste0(prefix, 'let path = raw"', path, '"\n',
+         '  source = read(path, String)\n',
+         '  if !isdefined(Main, :', key, ') || Main.', key, ' != (path, source)\n',
+         '    Base.include_string(Main, source, path)\n',
+         '    global ', key, ' = (path, source)\n',
+         '  end\n  nothing\nend')
+}
+
 juliaCall_conscape <- function(...) {
   juliaCall(...)
 }
@@ -125,7 +143,7 @@ prepare_conscape_dev_project <- function(jl_home,
 #' @return
 #' `conscape_julia_start()` and `conscape_julia_stop()` return `invisible(NULL)`.
 #' `conscape_julia_status()` returns a single logical value indicating whether
-#' JuliaConnectoR currently reports an active Julia session.
+#' ConScapeRtools recorded a successful start without a subsequent stop.
 #' `conscape_dev_backend_setup()` returns the normalized Julia project path.
 #' `conscape_sensitivity_setup()` returns, invisibly, the installed ConScape
 #' version string (e.g. `"0.3.0"`).
@@ -139,15 +157,11 @@ prepare_conscape_dev_project <- function(jl_home,
 #' Restart Julia after changing those settings or after an error that may have
 #' left Julia state uncertain.
 #'
-#' `conscape_sensitivity_setup()` installs a ConScape build that provides
-#' `ConScape.sensitivity` and `ConScape.sensitivity_simulation` (and the
-#' `criticality` and `betweenness_qweighted` metrics) into the **default**
-#' Julia environment, the same environment [conscape_julia_start()] and
-#' [run_conscape()] use. These functions live on the ConScape `sensitivity`
-#' branch and are not part of the default registered ConScape release, so a
-#' plain `Pkg.add("ConScape")` does not
-#' provide them. Call this helper once per machine before requesting
-#' sensitivity outputs or the `criticality` / `betweenness_qweighted` metrics.
+#' `conscape_sensitivity_setup()` installs the ConScape `sensitivity` branch
+#' in the active Julia environment. This build provides
+#' `ConScape.sensitivity` and `ConScape.sensitivity_simulation`.
+#' Registered ConScape 0.3.0 already supplies `criticality` and
+#' `betweenness_qweighted`. You need the branch only for sensitivity outputs.
 #' It is an explicit, opt-in install: ConScapeRtools never installs or swaps
 #' Julia packages as a side effect of a normal [run_conscape()] call.
 #'
@@ -708,25 +722,29 @@ sensitivity <- function(h,
 
 # Verify required Julia packages without modifying the Julia environment.
 check_julia_pkgs <- function(pkgs) {
-  available <- vapply(pkgs, function(pkg) {
-    isTRUE(juliaEval(paste0(
-      'using Pkg; ',
+  # Preserve Julia's diagnostic for missing artifacts or incompatible
+  # libraries. Reinstalling ConScape alone may not resolve a load failure.
+  checks <- lapply(pkgs, function(pkg) {
+    juliaEval(paste0(
       'try ',
       '    using ', pkg, '; ',
       '    true ',
       'catch e ',
-      '    false ',
+      '    sprint(showerror, e) ',
       'end'
-    )))
-  }, logical(1))
+    ))
+  })
 
+  available <- vapply(checks, isTRUE, logical(1))
   missing <- pkgs[!available]
   if (length(missing)) {
+    details <- Filter(is.character, checks[!available])
     stop(
       "Required Julia package", if (length(missing) == 1L) " is" else "s are",
-      " not installed: ", paste(missing, collapse = ", "), ". ",
+      " not installed or could not load: ", paste(missing, collapse = ", "), ". ",
       "Install ConScape explicitly with ",
       "conscape_julia_start(jl_home, install_libraries = TRUE), then retry.",
+      if (length(details)) paste0("\n", paste(unlist(details), collapse = "\n")),
       call. = FALSE
     )
   }

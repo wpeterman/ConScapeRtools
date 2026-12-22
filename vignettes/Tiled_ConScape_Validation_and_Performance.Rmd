@@ -426,8 +426,21 @@ The default expected-cost metrics now factor the sparse graph once and solve
 at most 128 target columns at a time. Each block contributes to the same
 full-graph sums. Blocking changes neither the spatial domain nor the scientific
 weights, although summation order can change the last floating-point digits.
-Requests for other metrics, other connectivity functions, or sensitivity retain
-the upstream `GridRSP` route and its full source-by-target matrices.
+The current solver reuses the same three dense work arrays across blocks.
+For example, a graph with 10,000 nodes and 2,000 targets needs about 160 MB
+for one full matrix. Three blocks of 128 columns occupy about 31 MB combined.
+Both figures exclude graph storage, sparse factors and runtime overhead.
+
+| Requested calculation | Execution path |
+|---|---|
+| Connected habitat or k-weighted betweenness with expected cost, free energy, survival probability or power mean proximity | Target blocks, including when combined with quality-weighted betweenness |
+| Quality-weighted betweenness alone | Target blocks without a distance transformation |
+| Least-cost connected habitat alone | Direct calculation on ConScape's grid |
+| Other least-cost combinations, criticality or sensitivity | Full matrices can be required |
+
+The archived benchmarks below describe the initial blocked implementation
+before work arrays were reused. Rerun the benchmark scripts for the installed
+version before choosing a worker count.
 
 ```{r current-kernel-benchmarks}
 bench <- read.csv(file.path(validation_dir, "julia-benchmarks.csv"))
@@ -446,7 +459,7 @@ The dense cases have one target per cell; the 120-cell-wide case keeps 256
 random targets on a 14,400-node graph. All use seed 2718 and heterogeneous
 affinities and unequal source/target qualities. The `separate` method calls
 the two upstream metrics separately; `shared` reuses their proximity matrix;
-`streamed` is the new bounded-target implementation. Sparse workloads can
+`streamed` is the original bounded-target implementation. Sparse workloads can
 show a timing tradeoff even when memory falls. These results establish a
 measured improvement in the tested cases, not that every Julia configuration
 is globally optimal. Parallel workers multiply live graph and solver memory.

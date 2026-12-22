@@ -4,6 +4,8 @@
 # installed package for source files, source versions, and retained notices.
 # Modified by the ConScapeRtools authors, 2026-10-08: shared proximity, bounded
 # target-block solves, sparse factorization reuse, and accumulated contributions.
+# Modified 2026-12-22: reuse work arrays and the pruned graph, stream additional
+# connectivity and quality weights, and avoid unused landmark node searches.
 
 using Logging
 using ConScape
@@ -25,7 +27,8 @@ function _as_string_vector(x)
 end
 
 function _costs_for_grid(cost_function, adjacency_matrix)
-    cost_function = lowercase(strip(String(cost_function)))
+    expression = strip(String(cost_function))
+    cost_function = lowercase(expression)
     if cost_function in ["minuslog", "-log", "x -> -log(x)"]
         return ConScape.MinusLog()
     elseif cost_function in ["inverse", "inv", "x -> inv(x)"]
@@ -37,7 +40,9 @@ function _costs_for_grid(cost_function, adjacency_matrix)
     elseif cost_function == "expminus"
         return ConScape.ExpMinus()
     elseif occursin("->", cost_function)
-        return ConScape.mapnz(eval(Meta.parse(cost_function)), adjacency_matrix)
+        # User-defined Julia names are case sensitive. Enter the new method
+        # world once per graph, outside the loop over sparse entries.
+        return Base.invokelatest(ConScape.mapnz, eval(Meta.parse(expression)), adjacency_matrix)
     else
         throw(ArgumentError("unsupported cost_function: $cost_function"))
     end
@@ -171,13 +176,31 @@ function _paired_metric_surfaces(h, conn_fun, distance_transformation)
     return fcon, btwn
 end
 
-# The two default metrics are sums over targets. Solve their columns in bounded
-# blocks, reusing one sparse factorization for forward and transposed solves.
-# This is the same full-graph calculation, not an additional spatial
-# approximation. Only floating-point reduction order differs from ConScape.
-function _streamed_default_surfaces(g, theta, distance_transformation;
-                                    connected = true, between = true,
-                                    blocksize = 128)
+# Preserve the two-surface helper used by the historical benchmark drivers.
+function _streamed_default_surfaces(g, theta, transform; kwargs...)
+    fcon, btwn, _ = _streamed_surfaces(g, theta, transform; kwargs...)
+    return fcon, btwn
+end
+
+# Keep concrete array types in the inner loop even though Grid accepts
+# both sparse and dense matrices of target qualities.
+function _qweighted_rhs!(K, Z, source, qt, source_total, nodes)
+    for j in axes(Z, 2)
+        for i in axes(Z, 1)
+            zi = inv(Z[i, j])
+            zi = isfinite(zi) ? zi : floatmax(Float64)
+            K[i, j] = source[i] * zi * qt[j]
+        end
+        zi = inv(Z[nodes[j], j])
+        K[nodes[j], j] -= source_total * qt[j] * (isfinite(zi) ? zi : floatmax(Float64))
+    end
+end
+
+# Each metric is a sum over targets. Keep the entire graph, but reuse three
+# dense blocks for every forward solve, product and transposed solve.
+function _streamed_surfaces(g, theta, distance_transformation;
+                            connected = true, between = true, quality = false,
+                            connectivity = ConScape.expected_cost, blocksize = 128)
     blocksize > 0 || throw(ArgumentError("blocksize must be positive"))
     coordinates = g.id_to_grid_coordinate_list
     # Preserve the upstream node order, including explicitly stored sparse zeros.
@@ -185,33 +208,67 @@ function _streamed_default_surfaces(g, theta, distance_transformation;
     targetnodes = findall(in(targetidx), coordinates)
     isempty(targetnodes) && throw(ArgumentError("No retained target nodes"))
     source = [g.source_qualities[i] for i in coordinates]
-    target = [g.target_qualities[coordinates[i]] for i in targetnodes]
+    target = Float64[g.target_qualities[coordinates[i]] for i in targetnodes]
     W = ConScape._W(ConScape._Pref(g.affinities), theta, g.costmatrix)
     factor = lu(I - W)
     CW = g.costmatrix .* W
     n = length(coordinates)
-    fcon = zeros(n)
-    btwn = zeros(n)
+    fcon = connected ? zeros(n) : nothing
+    btwn = between ? zeros(n) : nothing
+    btwn_q = quality ? zeros(n) : nothing
+    source_total = quality ? sum(source) : 0.0
     tiny_z = false
     min_edge = minimum(nonzeros(CW))
+    scratch = Matrix{Float64}(undef, n, min(blocksize, length(targetnodes)))
+    zblock = similar(scratch)
+    kblock = similar(scratch)
     for first in 1:blocksize:length(targetnodes)
         cols = first:min(first + blocksize - 1, length(targetnodes))
-        nodes = targetnodes[cols]
-        rhs = zeros(n, length(cols))
+        nodes = view(targetnodes, cols)
+        qt = view(target, cols)
+        # The last block can be short. Never solve or reduce stale columns.
+        rhs = view(scratch, :, 1:length(cols))
+        Z = view(zblock, :, 1:length(cols))
+        K = view(kblock, :, 1:length(cols))
+        fill!(rhs, 0.0)
         for (j, node) in enumerate(nodes)
             rhs[node, j] = 1.0
         end
-        Z = factor \ rhs
+        ldiv!(Z, factor, rhs)
         tiny_z |= minimum(Z) * min_edge == 0
-        # Expected cost: (I-W)^-1 (C .* W) Z, divided by Z, then
-        # subtract each target's diagonal value before transforming distance.
-        K = factor \ (CW * Z)
-        K ./= Z
-        replace!(K, NaN => Inf)
-        diagonal = [K[node, j] for (j, node) in enumerate(nodes)]
-        K .-= diagonal'
-        map!(distance_transformation, K, K)
-        qt = target[cols]
+
+        if quality
+            # ConScape's q-weighted kernel uses no proximity transform.
+            _qweighted_rhs!(K, Z, source, qt, source_total, nodes)
+            ldiv!(rhs, factor', K)
+            rhs .*= Z
+            btwn_q .+= vec(sum(rhs, dims = 2))
+        end
+        connected || between || continue
+
+        if connectivity === ConScape.expected_cost
+            mul!(rhs, CW, Z)
+            ldiv!(K, factor, rhs)
+            K ./= Z
+            replace!(K, NaN => Inf)
+            diagonal = [K[node, j] for (j, node) in enumerate(nodes)]
+            K .-= diagonal'
+        else
+            # ConScape derives these measures from survival probability.
+            # Normalize each column at its target before any transformation.
+            inverse_diag = Float64[inv(Z[node, j]) for (j, node) in enumerate(nodes)]
+            K .= Z .* inverse_diag'
+            if connectivity === ConScape.free_energy_distance
+                map!(x -> -log(x) / theta, K, K)
+            elseif connectivity === ConScape.power_mean_proximity
+                K .^= 1 / theta
+            elseif connectivity !== ConScape.survival_probability
+                throw(ArgumentError("Unsupported block connectivity function"))
+            end
+        end
+        if connectivity <: ConScape.DistanceFunction
+            map!(distance_transformation, K, K)
+        end
         if connected
             fcon .+= source .* (K * qt)
         end
@@ -230,9 +287,9 @@ function _streamed_default_surfaces(g, theta, distance_transformation;
                 zi = inv(Z[node, j])
                 K[node, j] -= totals[j] * (isfinite(zi) ? zi : floatmax(Float64))
             end
-            B = factor' \ K
-            B .*= scale .* Z
-            btwn .+= vec(sum(B, dims = 2))
+            ldiv!(rhs, factor', K)
+            rhs .*= scale .* Z
+            btwn .+= vec(sum(rhs, dims = 2))
         end
     end
     if tiny_z
@@ -243,7 +300,44 @@ function _streamed_default_surfaces(g, theta, distance_transformation;
         out[coordinates] = values
         out
     end
-    return connected ? surface(fcon) : nothing, between ? surface(btwn) : nothing
+    return (connected ? surface(fcon) : nothing, between ? surface(btwn) : nothing,
+            quality ? surface(btwn_q) : nothing)
+end
+
+# ConScape 0.3.0 finds every landmark's node ID by a linear search but never
+# uses those IDs. Keep its complete blocks, center convention and summation.
+function _coarse_targets(g, width)
+    rows = (fld(width, 2) + 1):width:(g.nrows - cld(width, 2) + 1)
+    cols = (fld(width, 2) + 1):width:(g.ncols - cld(width, 2) + 1)
+    centers = vec(collect(Iterators.product(rows, cols)))
+    values = [ConScape.sum_neighborhood(g, rc, width) for rc in centers]
+    return dropzeros!(sparse(first.(centers), last.(centers), values, g.nrows, g.ncols))
+end
+
+# Coarse graining changes only targets. The costs, graph pruning and retained
+# node order have already been computed by ConScape.Grid.
+function _with_targets(g, targets)
+    return ConScape.Grid(g.nrows, g.ncols, g.affinities, g.costfunction,
+                         g.costmatrix, g.id_to_grid_coordinate_list,
+                         g.source_qualities, targets)
+end
+
+# Upstream criticality sums the entire raster, including NaN padding outside
+# the graph. Apply the same removal calculation only to retained nodes there.
+function _criticality(h, transform)
+    g = h.g
+    nodes = g.id_to_grid_coordinate_list
+    if length(nodes) == g.nrows * g.ncols
+        return ConScape.criticality(h; distance_transformation = transform)
+    end
+    total(surface) = sum(view(surface, nodes))
+    reference = total(ConScape.connected_habitat(h; distance_transformation = transform))
+    result = fill(NaN, g.nrows, g.ncols)
+    for cell in ConScape._targetidx(g.target_qualities, nodes)
+        adjusted = ConScape.connected_habitat(h, cell; distance_transformation = transform)
+        result[cell] = reference - total(adjusted)
+    end
+    return result
 end
 
 function _check_retained_habitat(g, movement, source, target)
@@ -372,7 +466,7 @@ function conscape(src_dir, mov_dir, target_dir, out_dir, r_target, r_source, r_r
                     coarse_target_qualities = try
                         # npix=1 is exactly the original target matrix. Skipping
                         # coarse_graining also avoids its repeated node searches.
-                        land_mark == 1 ? g.target_qualities : ConScape.coarse_graining(g, land_mark)
+                        land_mark == 1 ? g.target_qualities : _coarse_targets(g, land_mark)
                     catch e
                         throw(ErrorException("coarse_graining failed: $e"))
                     end
@@ -392,30 +486,42 @@ function conscape(src_dir, mov_dir, target_dir, out_dir, r_target, r_source, r_r
                         return "skipped_empty_targets"
                     end
 
-                    g_coarse = try
-                        land_mark == 1 ? g : ConScape.Grid(size(mov_prob)...,
-                                      affinities = adjacency_matrix,
-                                      source_qualities = hab_qual_source,
-                                      target_qualities = coarse_target_qualities,
-                                      costs = costs)
-                    catch e
-                        throw(ErrorException("coarse Grid construction failed: $e"))
+                    g_coarse = land_mark == 1 ? g : _with_targets(g, coarse_target_qualities)
+                    if !isempty(sensitivity_wrt)
+                        retained = g_coarse.id_to_grid_coordinate_list
+                        if !sensitivity_target_equal_source ||
+                           any(i -> g_coarse.source_qualities[i] != coarse_target_qualities[i], retained)
+                            throw(ArgumentError("Sensitivity requires equal source and target qualities at every retained node. Check thresholding, masks and landmark."))
+                        end
                     end
-
                     distance_transformation = x -> exp(-x / exp_d)
-                    if conn_fun === ConScape.expected_cost && isempty(sensitivity_wrt) &&
-                       all(in(("connected_habitat", "betweenness_kweighted")), metric_ids)
+                    if isempty(sensitivity_wrt) && !("criticality" in metric_ids) &&
+                       (conn_fun !== ConScape.least_cost_distance ||
+                        metric_ids == ["betweenness_qweighted"])
                         try
-                            fcon, btwn = _streamed_default_surfaces(g_coarse, theta,
-                                distance_transformation;
+                            fcon, btwn, btwn_q = _streamed_surfaces(g_coarse, theta,
+                                distance_transformation; connectivity = conn_fun,
                                 connected = "connected_habitat" in metric_ids,
-                                between = "betweenness_kweighted" in metric_ids)
+                                between = "betweenness_kweighted" in metric_ids,
+                                quality = "betweenness_qweighted" in metric_ids)
+                            btwn_q === nothing || _write_surface(out_dir, specs, "betweenness_qweighted", iter, btwn_q, meta_p)
                             fcon === nothing || _write_surface(out_dir, specs, "connected_habitat", iter, fcon, meta_p)
                             btwn === nothing || _write_surface(out_dir, specs, "betweenness_kweighted", iter, btwn, meta_p)
                         catch e
                             throw(ErrorException(_gridsrp_failure_message(e, mov_prob,
                                 hab_qual_source, coarse_target_qualities, theta)))
                         end
+                        return "done"
+                    end
+
+                    # ConScape can calculate least-cost connected habitat
+                    # directly on Grid without solving for any RSP columns.
+                    if isempty(sensitivity_wrt) && conn_fun === ConScape.least_cost_distance &&
+                       metric_ids == ["connected_habitat"]
+                        fcon = ConScape.connected_habitat(g_coarse;
+                            connectivity_function = conn_fun,
+                            distance_transformation = distance_transformation)
+                        _write_surface(out_dir, specs, "connected_habitat", iter, fcon, meta_p)
                         return "done"
                     end
 
@@ -435,8 +541,6 @@ function conscape(src_dir, mov_dir, target_dir, out_dir, r_target, r_source, r_r
                                 theta)))
                         end
                     end
-
-                    distance_transformation = x -> exp(-x / exp_d)
 
                     try
                         paired = "connected_habitat" in metric_ids && "betweenness_kweighted" in metric_ids
@@ -465,9 +569,7 @@ function conscape(src_dir, mov_dir, target_dir, out_dir, r_target, r_source, r_r
                                 value = ConScape.betweenness_qweighted(h_coarse)
                                 _write_surface(out_dir, specs, metric, iter, value, meta_p)
                             elseif metric == "criticality"
-                                value = ConScape.criticality(
-                                    h_coarse,
-                                    distance_transformation = distance_transformation)
+                                value = _criticality(h_coarse, distance_transformation)
                                 _write_surface(out_dir, specs, metric, iter, value, meta_p)
                             end
                         end
@@ -477,6 +579,16 @@ function conscape(src_dir, mov_dir, target_dir, out_dir, r_target, r_source, r_r
 
                     if !isempty(sensitivity_wrt)
                         alpha = 1 / exp_d
+                        # The analytical Q derivative adds K and its transpose.
+                        # Preserve zero-quality nodes as columns for this square
+                        # calculation, leaving the metric target set unchanged.
+                        if (sensitivity_landscape_measure == "eigenanalysis" ||
+                            (sensitivity_method == "analytical" && "Q" in sensitivity_wrt)) &&
+                           size(h_coarse.Z, 2) != length(g_coarse.id_to_grid_coordinate_list)
+                            @warn "Sensitivity requires a square matrix including zero-quality nodes. Check available memory."
+                            full_grid = _with_targets(g_coarse, g_coarse.source_qualities)
+                            h_coarse = ConScape.GridRSP(full_grid; θ = theta)
+                        end
                         try
                             for wrt in sensitivity_wrt
                                 id = (sensitivity_unitless ? "elasticity_" : "sensitivity_") *
@@ -499,8 +611,15 @@ function conscape(src_dir, mov_dir, target_dir, out_dir, r_target, r_source, r_r
                                         target_equal_source = sensitivity_target_equal_source,
                                         one_out_of = sensitivity_one_out_of)
                                 else
+                                    # The upstream power-mean derivative overwrites Z.
+                                    # Protect later derivatives in this same tile.
+                                    h = h_coarse
+                                    if conn_fun !== ConScape.expected_cost && wrt != "Q" &&
+                                       wrt != last(sensitivity_wrt)
+                                        h = ConScape.GridRSP(h.g, h.θ, h.Pref, h.W, copy(h.Z))
+                                    end
                                     ConScape.sensitivity(
-                                        h_coarse,
+                                        h,
                                         connectivity_function = conn_fun,
                                         distance_transformation = ConScape.ExpMinus(),
                                         α = alpha,

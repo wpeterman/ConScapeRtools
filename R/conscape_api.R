@@ -15,9 +15,9 @@
 #'
 #' In ConScape terminology, habitat rasters supply source and target qualities,
 #' while the movement raster is an affinity/permeability surface that is
-#' converted into a sparse graph adjacency matrix. The default expected-cost
-#' metrics use an equivalent target-block implementation instead of storing a
-#' full `GridRSP` object. Movement costs are derived
+#' converted into a sparse graph adjacency matrix. Connected habitat and both
+#' node betweenness measures can use target blocks. See [run_conscape()] for
+#' the combinations that require a full `GridRSP`. Movement costs are derived
 #' from affinities via a named transformation (e.g., `"minuslog"`) or a custom
 #' Julia lambda string.
 #'
@@ -73,9 +73,9 @@ conscape_api_slots <- function() {
       "ConScape.Grid(source_qualities = ...)",
       "ConScape.Grid(affinities = ConScape.graph_matrix_from_raster(...))",
       "ConScape.Grid(costs = ...)",
-      "ConScape.GridRSP(\u03b8 = ...) or streamed expected-cost factorization",
+      "ConScape.GridRSP(\u03b8 = ...) or streamed expected-cost and other RSP calculations",
       "distance_transformation = x -> exp(-x / distance_scale)",
-      "ConScape.coarse_graining(g, landmark)",
+      "ConScape.coarse_graining(g, landmark) placement and neighborhood sums",
       "ConScape.expected_cost / least_cost_distance / free_energy_distance / survival_probability / power_mean_proximity",
       "ConScape.connected_habitat / betweenness_kweighted / betweenness_qweighted / criticality",
       "ConScape.sensitivity or ConScape.sensitivity_simulation"
@@ -138,6 +138,19 @@ conscape_api_slots <- function() {
 #' correctness, run sensitivity untiled when the landscape fits in a
 #' single graph.
 #'
+#' The current ConScape branch supports analytical movement and cost
+#' derivatives for `"expected_cost"`, and for `"survival_probability"` or
+#' `"power_mean_proximity"` at `theta = 1`. Analytical survival probability
+#' also requires `theta = 1` for quality. Analytical linked derivatives use
+#' `"minuslog"` or, for `"A&C=f(A)"` only, `"inverse"`. Use
+#' `method = "simulation"` for other connectivity settings, for reverse
+#' linkage with inverse costs, or to change the proximity diagonal in
+#' quality sensitivity or eigenanalysis. Simulation perturbs individual
+#' nodes or edges and can require many solves. Both methods require a named
+#' cost transformation for linked derivatives. Reverse linkage excludes
+#' the odds transformations because their upstream inverses do not recover
+#' the original affinities.
+#'
 #' @param wrt Character vector describing the local perturbation target.
 #'   Supported values are `"Q"` (habitat quality), `"A"` (affinity),
 #'   `"C"` (cost), `"A&C=f(A)"` (linked affinity-to-cost change), and
@@ -152,7 +165,8 @@ conscape_api_slots <- function() {
 #' @param diagvalue Optional diagonal value passed to ConScape. Use `NULL` for
 #'   ConScape's default.
 #' @param target_equal_source Logical passed to ConScape. The current
-#'   sensitivity implementation expects target quality to equal source quality.
+#'   sensitivity implementation requires `TRUE`. The runner also checks
+#'   the retained qualities for equality after masking and thresholding.
 #' @param require_landmark_one Logical. If `TRUE` (default),
 #'   [run_conscape()] requires `landmark = 1L` for sensitivity runs so that
 #'   ConScape's target qualities are not changed by coarse graining.
@@ -243,6 +257,48 @@ normalize_conscape_sensitivity <- function(x) {
     "sensitivity must be NULL, FALSE, TRUE, a character vector, or a ConScapeSensitivitySpec.",
     call. = FALSE
   )
+}
+
+# Validate the current sensitivity branch before Julia starts or files change.
+# See assessment/sensitivity.jl for comparisons with finite differences.
+validate_sensitivity_model <- function(spec, connectivity, cost, theta) {
+  if (is.null(spec)) return(invisible(NULL))
+  if (!isTRUE(spec$target_equal_source)) {
+    stop("ConScape sensitivity requires target_equal_source = TRUE.", call. = FALSE)
+  }
+  linked <- any(spec$wrt %in% c("A&C=f(A)", "C&A=f(C)"))
+  reverse <- "C&A=f(C)" %in% spec$wrt
+  if (linked && grepl("->", cost, fixed = TRUE)) {
+    stop("Linked sensitivity requires a named cost function. A custom cost matrix loses the link in ConScape.",
+         call. = FALSE)
+  }
+  if (reverse && cost %in% c("odds_for", "odds_against")) {
+    stop("ConScape's odds transformations do not invert each other for C&A=f(C).",
+         call. = FALSE)
+  }
+  if (spec$method != "analytical") return(invisible(NULL))
+
+  simulation <- ' Use conscape_sensitivity(..., method = "simulation") for finite differences.'
+  if (connectivity == "survival_probability" && theta != 1) {
+    stop("Analytical survival probability sensitivity requires theta = 1.", simulation,
+         call. = FALSE)
+  }
+  if (any(spec$wrt != "Q") && connectivity != "expected_cost" &&
+      !(connectivity %in% c("survival_probability", "power_mean_proximity") && theta == 1)) {
+    stop("Analytical affinity and cost sensitivities require expected_cost or ",
+         "survival_probability or power_mean_proximity at theta = 1.", simulation,
+         call. = FALSE)
+  }
+  if (linked && (!cost %in% c("minuslog", "inverse") || (reverse && cost == "inverse"))) {
+    stop("Analytical linked sensitivity requires minuslog, or inverse for A&C=f(A) only.",
+         simulation, call. = FALSE)
+  }
+  if (!is.null(spec$diagvalue) && spec$diagvalue != 1 &&
+      ("Q" %in% spec$wrt || spec$landscape_measure == "eigenanalysis")) {
+    stop("ConScape ignores a custom diagvalue for analytical quality sensitivity or eigenanalysis.",
+         simulation, call. = FALSE)
+  }
+  invisible(NULL)
 }
 
 normalize_conscape_metrics <- function(metrics) {

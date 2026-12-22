@@ -33,27 +33,37 @@ export(run_conscape)
 export(tile_design)
 export(window_design)
 export(window_design_scenarios)
-importFrom(JuliaConnectoR,juliaCall)
-importFrom(JuliaConnectoR,juliaEval)
-importFrom(JuliaConnectoR,juliaFun)
-importFrom(JuliaConnectoR,juliaGet)
-importFrom(JuliaConnectoR,juliaImport)
-importFrom(JuliaConnectoR,juliaLet)
-importFrom(JuliaConnectoR,juliaSetupOk)
-importFrom(JuliaConnectoR,stopJulia)
-importFrom(crayon,"%+%")
-importFrom(crayon,bold)
-importFrom(crayon,cyan)
-importFrom(crayon,green)
-importFrom(crayon,red)
+importFrom(JuliaConnectoR,
+  juliaCall,
+  juliaEval,
+  juliaFun,
+  juliaGet,
+  juliaImport,
+  juliaLet,
+  juliaSetupOk,
+  stopJulia
+)
+importFrom(crayon,
+  "%+%",
+  bold,
+  cyan,
+  green,
+  red
+)
 importFrom(future.apply,future_lapply)
-importFrom(graphics,mtext)
-importFrom(graphics,par)
-importFrom(graphics,title)
-importFrom(terra,getGDALconfig)
-importFrom(terra,merge)
-importFrom(terra,plot)
-importFrom(terra,setGDALconfig)
-importFrom(terra,writeVector)
-importFrom(utils,setTxtProgressBar)
-importFrom(utils,txtProgressBar)
+importFrom(graphics,
+  mtext,
+  par,
+  title
+)
+importFrom(terra,
+  getGDALconfig,
+  merge,
+  plot,
+  setGDALconfig,
+  writeVector
+)
+importFrom(utils,
+  setTxtProgressBar,
+  txtProgressBar
+)

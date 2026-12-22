@@ -173,8 +173,7 @@ window_design <- function(r,
     }
     validate_positive_scalar(tile_d, "tile_d")
     validate_nonnegative_scalar(tile_trim, "tile_trim")
-    layout <- make_tiles(r, tile_d = tile_d, tile_trim = tile_trim,
-                         landmark = landmark)
+    layout <- tile_dimensions(resx, tile_d, tile_trim, landmark)
     centersize_cells <- as.integer(layout$tile_cells)
     buffer_cells <- as.integer(layout$overlap_cells)
     tile_d <- as.numeric(layout$tile_width)
@@ -192,8 +191,12 @@ window_design <- function(r,
   nrows <- terra::nrow(r)
   starts_x <- window_starts(ncols, centersize_cells, buffer_cells)
   starts_y <- window_starts(nrows, centersize_cells, buffer_cells)
-  expected_windows <- length(starts_x) * length(starts_y)
-  source_window_cells <- (centersize_cells + 2L * buffer_cells)^2
+  # A virtual raster can have more windows than fit in a signed integer.
+  expected_windows <- as.double(length(starts_x)) * length(starts_y)
+  if (expected_windows <= .Machine$integer.max) expected_windows <- as.integer(expected_windows)
+  window_width <- centersize_cells + 2 * buffer_cells
+  if (window_width <= .Machine$integer.max) window_width <- as.integer(window_width)
+  source_window_cells <- window_width^2
   center_cells <- centersize_cells^2
   overlap_area_factor <- source_window_cells / center_cells
   workload_proxy <- expected_windows * source_window_cells * center_cells
@@ -207,7 +210,7 @@ window_design <- function(r,
     expected_windows = expected_windows,
     center_cells = center_cells,
     source_window_cells = source_window_cells,
-    total_window_width_cells = centersize_cells + 2L * buffer_cells,
+    total_window_width_cells = window_width,
     overlap_area_factor = overlap_area_factor,
     workload_proxy = workload_proxy,
     landmark_aligned = all(c(centersize_cells, buffer_cells) %% landmark == 0L)
@@ -262,7 +265,7 @@ validate_nonnegative_scalar <- function(x, name) {
 }
 
 window_starts <- function(n, centersize, buffer) {
-  limit <- n - 2L * buffer
+  limit <- n - 2 * buffer
   if (limit < 1L) {
     return(integer())
   }

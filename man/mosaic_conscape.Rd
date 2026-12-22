@@ -51,8 +51,9 @@ or a CRS taken from a \code{SpatRaster}. If \code{NULL} (default), the CRS of
 the first tile is retained.}
 
 \item{chunk_size}{Maximum number of raster sources per reduction batch.
-Intermediate batches are reduced recursively, using disk-backed,
-double-precision rasters. A value of 1 uses pairwise reduction (2 sources).
+Batches are reduced recursively using double-precision files. Small
+batches can keep per-tile values and validity masks in memory until
+the batch is combined. A value of 1 uses pairwise reduction (2 sources).
 Smaller batches limit memory pressure but increase temporary-file I/O.}
 }
 \value{

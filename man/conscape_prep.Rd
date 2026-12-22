@@ -118,6 +118,13 @@ the user–supplied \code{tile_trim} if increased for landmark alignment).
 \item \code{landmark} – the coarse–graining window size passed in via \code{landmark}.
 \item \code{centersize}, \code{buffer} – effective landmark-aligned cell counts, not the
 unrounded request. Boundary tile centers may be smaller.
+\item \code{target_mode}, \code{window_units}, \code{tile_d}, and \code{target_threshold} record
+the resolved target mode, requested window units, effective center width
+in map units, and applied habitat cutoff.
+\item \code{tile_diagnostics} contains one row per planned tile with file names,
+cell counts and a \code{written} flag. Compare positive target counts before
+and after restricting targets to the center. The prep summary counts
+rows with \code{written = FALSE} as removed tiles.
 \item \code{input_slots} – named paths showing how prepared rasters map to ConScape's
 \code{target_qualities}, \code{source_qualities}, and \code{affinities} slots.
 }
@@ -158,7 +165,7 @@ inside the tile directory.
 
 Tiles are designed once internally using \code{make_tiles()} based on the thresholded target
 raster, and the same tile geometry is then applied internally to all layers via the
-\code{tile_rast()}. Tile sizes and overlaps are expressed in cell units and
+matched tile writer. Tile sizes and overlaps are expressed in cell units and
 rounded so that both tile width and overlap are multiples of \code{landmark},
 which ensures that ConScape's coarse–grained "landmarks" fall on a common
 grid when tiles are reassembled.

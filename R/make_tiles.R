@@ -99,42 +99,34 @@ make_tiles <- function(r,
     warning("Non-square cells; using x-resolution.")
   }
 
-  npix <- as.integer(landmark)
+  layout <- tile_dimensions(resx, tile_d, tile_trim, landmark)
+  tile_cells <- layout$tile_cells
   ncols <- ncol(r)
   nrows <- nrow(r)
-
-  # tile size in cells, multiple of npix
-  tile_cells_raw <- ceiling(tile_d / resx)
-  tile_cells <- max(npix, ceiling(tile_cells_raw / npix) * npix)
-
   col_starts <- seq(1L, ncols, by = tile_cells)
   row_starts <- seq(1L, nrows, by = tile_cells)
 
-  xmin_r <- terra::xmin(r); xmax_r <- terra::xmax(r)
-  ymin_r <- terra::ymin(r); ymax_r <- terra::ymax(r)
+  # Preserve column-major tile IDs and clockwise rings, including partial
+  # edges. Build the vector once instead of creating a polygon per call.
+  cs <- rep(col_starts, each = length(row_starts)) - 1
+  rs <- rep(row_starts, times = length(col_starts)) - 1
+  left <- terra::xmin(r) + cs * resx
+  right <- terra::xmin(r) + pmin(cs + tile_cells, ncols) * resx
+  top <- terra::ymax(r) - rs * resy
+  bottom <- terra::ymax(r) - pmin(rs + tile_cells, nrows) * resy
+  ids <- seq_along(cs)
+  rings <- cbind(geom = rep(ids, each = 5L), part = 1,
+                 x = as.vector(rbind(left, left, right, right, left)),
+                 y = as.vector(rbind(bottom, top, top, bottom, bottom)))
+  cs_tiles <- terra::vect(rings, type = "polygons", crs = terra::crs(r))
+  c(list(cs_tiles = cs_tiles, tile_num = ids), layout)
+}
 
-  tiles_int <- vector("list", length(col_starts) * length(row_starts))
-  idx <- 1L
-
-  for (ic in seq_along(col_starts)) {
-    for (ir in seq_along(row_starts)) {
-      cs <- col_starts[ic]
-      rs <- row_starts[ir]
-      ce <- min(cs + tile_cells - 1L, ncols)
-      re <- min(rs + tile_cells - 1L, nrows)
-
-      x_min <- xmin_r + (cs - 1L) * resx
-      x_max <- xmin_r + ce        * resx
-      y_max <- ymax_r - (rs - 1L) * resy
-      y_min <- ymax_r - re        * resy
-
-      tiles_int[[idx]] <- terra::ext(x_min, x_max, y_min, y_max)
-      idx <- idx + 1L
-    }
-  }
-
-  cs_tiles <- terra::vect(do.call(c, lapply(tiles_int, terra::as.polygons)))
-  terra::crs(cs_tiles) <- terra::crs(r)
+# Planning needs only alignment and dimensions, even for millions of tiles.
+tile_dimensions <- function(resx, tile_d, tile_trim, landmark) {
+  npix <- as.integer(landmark)
+  tile_cells_raw <- ceiling(tile_d / resx)
+  tile_cells <- max(npix, ceiling(tile_cells_raw / npix) * npix)
 
   # npix = landmark (number of pixels in coarse-grain window)
   # tile_trim = user's requested *minimum* overlap in map units
@@ -150,8 +142,6 @@ make_tiles <- function(r,
 
 
   list(
-    cs_tiles      = cs_tiles,
-    tile_num      = seq_along(cs_tiles),
     overlap_cells = overlap_cells,
     tile_cells    = tile_cells,
     tile_width    = tile_cells * resx,

@@ -58,10 +58,11 @@ tile_rast <- function(r,
   if (!dir.exists(write_dir)) dir.create(write_dir, recursive = TRUE)
   write_dir <- normalizePath(write_dir)
 
-  if (length(list.files(write_dir)) > 0 && !clear_dir) {
+  contents <- list.files(write_dir, full.names = TRUE)
+  if (length(contents) && !clear_dir) {
     stop("Files currently exist in the specified directory. Set `clear_dir = TRUE` to remove these files.")
-  } else {
-    unlink(file.path(write_dir, "*"), force = TRUE)
+  } else if (length(contents) && unlink(contents, force = TRUE, expand = FALSE) != 0L) {
+    stop("Could not clear tile files. Check permissions or open files.", call. = FALSE)
   }
 
   n_tiles <- length(cs_tiles)  # number of geometries

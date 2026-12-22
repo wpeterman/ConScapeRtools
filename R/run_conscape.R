@@ -33,8 +33,8 @@
 #'   of `out_dir` are removed before writing new results. If `FALSE` and
 #'   `out_dir` is not empty, the function stops with an error. Do not store
 #'   model objects, source data, or other files that must persist in `out_dir`.
-#' @param landmark Integer coarse-graining window size passed to ConScape's
-#'   `coarse_graining()` (default `10L`). Larger values aggregate target
+#' @param landmark Integer window size in cells using the landmark placement
+#'   and neighborhood sums of ConScape's `coarse_graining()` (default `10L`). Larger values aggregate target
 #'   qualities to fewer cells, reducing computation. When `conscape_prep` is
 #'   provided, `landmark` is taken from that object. For sensitivity runs with
 #'   `conscape_prep`, create the prep object with `landmark = 1L` so that target
@@ -42,9 +42,9 @@
 #' @param theta Parameter controlling the amount of randomness in paths.
 #'   As `theta` approaches 0, movement is increasingly random; as `theta`
 #'   increases, paths approach deterministic least-cost paths. Default is `0.01`.
-#'   Obtain a landscape-specific value from [tile_design()].
-#' @param distance_scale Numerator of the exponential distance-to-proximity
-#'   transformation used by ConScape (i.e., `exp(-dist / distance_scale)`).
+#'   Reuse the value you chose for [tile_design()], which defaults to `0.1`.
+#' @param distance_scale Scale in cost units in the denominator of the
+#'   exponential transformation `exp(-dist / distance_scale)`.
 #'   Default is `150`. Use the value returned by [tile_design()] for a
 #'   landscape-calibrated decay. The legacy name `exp_d` is accepted as a
 #'   backwards-compatible alias.
@@ -91,12 +91,15 @@
 #'   options are `"minuslog"` (default), `"inverse"`, `"odds_against"`,
 #'   `"odds_for"`, and `"expminus"`. A Julia lambda string such as
 #'   `"x -> -log(x)"` may also be supplied, in which case costs are
-#'   constructed with `ConScape.mapnz()`.
+#'   constructed with `ConScape.mapnz()`. Custom expressions execute Julia
+#'   code. Use only trusted expressions and preserve case in function names.
 #' @param connectivity_function ConScape distance or proximity function
 #'   used to build the landscape matrix for metrics. Supported values are
 #'   `"expected_cost"` (default), `"least_cost_distance"`,
 #'   `"free_energy_distance"`, `"survival_probability"`, and
-#'   `"power_mean_proximity"`.
+#'   `"power_mean_proximity"`. The last two already return proximities
+#'   and bypass exponential decay. Quality-weighted betweenness uses
+#'   source and target quality without a proximity multiplier.
 #' @param metrics Character vector of raster-valued ConScape metrics to
 #'   compute. Supported values are `"connected_habitat"`,
 #'   `"betweenness_kweighted"`, `"betweenness_qweighted"`, and
@@ -162,6 +165,12 @@
 #'   `target_qualities`, `source_qualities`, and `affinities`, in which case
 #'   ConScape is run on the full (untiled) landscape.
 #'
+#' Directory inputs carry no target-mode metadata. Automatic mosaicking
+#' uses the legacy mean for these inputs. Pass the prep object for center
+#' targets so the runner sums contributions and applies the original mask.
+#' With only the directories available, set `mosaic = FALSE` and apply
+#' [mosaic_conscape()] with `method = "sum"` to additive center outputs.
+#'
 #' When `parallel = TRUE`, parallelization is handled either in R (with
 #' `parallel_R = TRUE`, using `future`/`future.apply`) or in Julia (with
 #' `parallel_R = FALSE`). For Julia-level parallelism, the `distributed`
@@ -170,20 +179,24 @@
 #'
 #' The default run computes `connected_habitat` and `betweenness_kweighted`,
 #' corresponding to the historical `fcon` and `btwn` output layers. Additional
-#' metrics are requested with `metrics`. For either or both default metrics
-#' with `connectivity_function = "expected_cost"` and no sensitivity request,
-#' the Julia runner reuses one sparse factorization and solves at most 128
-#' target columns at a time. This preserves the full per-tile graph and weights,
-#' with floating-point reduction differences, without storing all columns of
-#' the fundamental matrix. Other requests build a single `GridRSP` and use
-#' ConScape's kernels; both default metrics then share their proximity matrix.
+#' metrics are requested with `metrics`. Connected habitat and both node
+#' betweenness measures share one sparse factorization and process at most
+#' 128 targets per block for expected cost, free energy, survival probability
+#' and power mean proximity. Each block uses the full tile graph and weights.
+#' Summing by block can change the last floating-point digits.
+#' Least-cost connected habitat alone uses ConScape's `Grid` directly.
+#' Combining least-cost distance with k-weighted betweenness, requesting
+#' criticality or adding sensitivity can require full `GridRSP` matrices.
+#' Quality-weighted betweenness alone always uses blocks.
 #' Distributed execution keeps at most one tile solve active per worker.
 #' Each R worker initializes Julia once per assigned tile batch. BLAS thread
 #' limits apply in every classic execution mode.
 #'
 #' Directory inputs must have identical, non-empty sets of `.asc` filenames,
-#' with matching single-layer geometry in each triplet. Manifest and geometry
-#' errors are rejected before clearing output directories. Incomplete tile outputs stop
+#' with matching single-layer geometry in each triplet. For a prep object,
+#' these names must also match the files recorded as written during prep.
+#' Manifest and geometry errors are rejected before clearing output directories.
+#' Incomplete tile outputs or failed batch jobs stop
 #' automatic mosaicking; with `mosaic = FALSE`, inspect the warning and
 #' `diagnostics$output_validation` before using any output.
 #'
@@ -191,7 +204,9 @@
 #' targets. It requires `connectivity_function = "expected_cost"` and cannot
 #' be requested with center-mode prep. Use an untiled run for landscape-level
 #' criticality, or full-mode tiles for explicitly tile-local estimates, which
-#' use mean reduction.
+#' use mean reduction. On padded or masked tiles, criticality totals include
+#' only retained graph nodes. Missing padding would otherwise make the sum
+#' missing for every target.
 #' The classic ConScape graph retains its largest connected component. Runs
 #' now stop if that pruning would discard positive-quality cells with positive
 #' affinities. Analyze disconnected components separately rather than treating
@@ -207,7 +222,14 @@
 #' for example `"elasticity_quality"` or `"elasticity_affinity_cost_linked"`.
 #' Analytical sensitivity requires a ConScape installation that provides
 #' `ConScape.sensitivity`; when that function is unavailable the Julia runner
-#' stops with an explicit message.
+#' stops with an explicit message. Source and target qualities must agree
+#' on retained nodes after masking, thresholding and any coarse graining.
+#' See [conscape_sensitivity()] for supported analytical combinations.
+#' The runner rejects unsupported settings before clearing outputs.
+#' Analytical quality sensitivity and eigenanalysis need a square matrix.
+#' If some retained nodes have zero quality, the runner warns and includes
+#' those nodes as zero-weight target columns for sensitivity. Allow memory
+#' for a full node-by-node matrix and additional solver work arrays.
 #'
 #' Tiled sensitivity uses the same tiling machinery as the default metric
 #' outputs but with two important constraints:
@@ -262,7 +284,8 @@
 #' single untiled `SpatRaster`, returns a multi-layer
 #' `SpatRaster` with one layer per requested metric and/or sensitivity output,
 #' named by their output identifiers (e.g., `"btwn"`, `"fcon"`,
-#' `"elasticity_quality"`).
+#' `"elasticity_quality"`). Use `attr(result, "ConScapeRtools_diagnostics")`
+#' to inspect the settings and output checks for an untiled run.
 #'
 #' @seealso [conscape_prep()], [tile_design()], [mosaic_conscape()],
 #'   [conscape_sensitivity()], [conscape_api_slots()]
@@ -531,6 +554,7 @@ run_conscape <- function(conscape_prep = NULL,
   connectivity_function <- normalize_conscape_connectivity_function(connectivity_function)
   metrics <- normalize_conscape_metrics(metrics)
   sensitivity <- normalize_conscape_sensitivity(sensitivity)
+  validate_sensitivity_model(sensitivity, connectivity_function, cost_function, theta)
   output_specs <- conscape_output_specs(metrics, sensitivity)
   sensitivity_wrt <- if (is.null(sensitivity)) "" else sensitivity$wrt
   sensitivity_method <- if (is.null(sensitivity)) "analytical" else sensitivity$method
@@ -593,6 +617,7 @@ run_conscape <- function(conscape_prep = NULL,
     protected <- c(protected, unlist(inputs, use.names = FALSE))
   }
   validate_conscape_output_dir(out_dir, clear_dir, protected)
+  out_dir <- path.expand(out_dir)
   single_rast <- is.null(conscape_prep) && any(vapply(inputs, inherits, logical(1), "SpatRaster"))
   target_mask <- NULL
   if (single_rast) {
@@ -614,6 +639,12 @@ run_conscape <- function(conscape_prep = NULL,
   }
   if (!single_rast && identical(backend, "classic")) {
     hab_target <- conscape_tile_manifest(target_dir, src_dir, mov_dir)
+    recorded <- conscape_prep$tile_diagnostics
+    if (all(c("file", "written") %in% names(recorded)) &&
+        !setequal(hab_target, recorded$file[recorded$written])) {
+      stop("Tile files do not match the written tiles recorded by conscape_prep().",
+           call. = FALSE)
+    }
     hab_src <- mov_prob <- hab_target
   }
   validate_nonnegative_scalar(tile_trim, "tile_trim")
@@ -693,9 +724,21 @@ run_conscape <- function(conscape_prep = NULL,
     Sys.setenv(JULIA_NUM_THREADS = workers)
   }
 
-  if (use_parent_julia) conscape_julia_start(jl_home, quiet = TRUE)
+  if (use_parent_julia) {
+    conscape_julia_start(jl_home, quiet = TRUE)
+    if (!is.null(sensitivity)) {
+      fun <- if (sensitivity_method == "simulation") "sensitivity_simulation" else "sensitivity"
+      if (!isTRUE(juliaEval(paste0("isdefined(ConScape, :", fun, ")")))) {
+        stop("ConScape.", fun, " is unavailable. Run conscape_sensitivity_setup(jl_home) ",
+             "and restart Julia before requesting sensitivity.", call. = FALSE)
+      }
+    }
+  }
 
-  if (dir.exists(out_dir)) unlink(out_dir, recursive = TRUE, force = TRUE)
+  if (dir.exists(out_dir) && clear_dir &&
+      unlink(out_dir, recursive = TRUE, force = TRUE, expand = FALSE) != 0L) {
+    stop("Could not clear out_dir. Check permissions or open files.", call. = FALSE)
+  }
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   if (!dir.exists(out_dir)) stop("Could not create out_dir.", call. = FALSE)
 
@@ -735,8 +778,7 @@ run_conscape <- function(conscape_prep = NULL,
       # Initialize Julia once per R worker, then process its bounded tile batch.
       groups <- split(seq_along(hab_target),
                       rep_len(seq_len(min(workers, length(hab_target))), length(hab_target)))
-      conscape_file <- normalizePath(system.file("extdata", "conscape.jl", package = "ConScapeRtools"), winslash = "/")
-      conscape_file <- paste0('include("', conscape_file, '"); nothing')
+      conscape_file <- conscape_include("conscape.jl")
       cs_out <- future_lapply(groups, function(indices) {
           on.exit(stop_conscape_julia(), add = TRUE)
           Sys.setenv(JULIA_NUM_THREADS = "1")
@@ -784,12 +826,8 @@ run_conscape <- function(conscape_prep = NULL,
       # Threaded ----------------------------------------------------------------
       if(isFALSE(distributed)){
         juliaEval('println("Available threads: ", Threads.nthreads())')
-        conscape_batch_file <- normalizePath(system.file('extdata', 'conscape_batch.jl', package = 'ConScapeRtools'), winslash = "/")
-        conscape_batch_file <- paste0('include("', conscape_batch_file, '"); nothing')
-
-        conscape_file <- normalizePath(system.file('extdata', 'conscape.jl', package = 'ConScapeRtools'), winslash = "/")
-        conscape_file <- paste0('include("', conscape_file, '"); nothing')
-
+        conscape_file <- conscape_include("conscape.jl")
+        conscape_batch_file <- conscape_include("conscape_batch.jl")
         invisible(juliaEval(conscape_file))
         invisible(juliaEval(conscape_batch_file))
 
@@ -813,15 +851,9 @@ run_conscape <- function(conscape_prep = NULL,
         created_workers <- juliaEval(paste0("addprocs(", workers, "; exeflags=\"--threads=1\")"))
         on.exit(try(juliaCall("rmprocs", created_workers), silent = TRUE), add = TRUE, after = FALSE)
 
-        conscape_batch_file <- normalizePath(system.file('extdata', 'conscape_batch_distributed.jl', package = 'ConScapeRtools'), winslash = "/")
-        conscape_batch_file <- paste0('@everywhere [1, ', paste(created_workers, collapse = ", "),
-                                      '] include("', conscape_batch_file, '"); nothing')
-
-        conscape_file <- normalizePath(system.file('extdata', 'conscape.jl', package = 'ConScapeRtools'), winslash = "/")
         # Load only on this call's workers. Existing caller workers are not ours.
-        conscape_file <- paste0('@everywhere [1, ', paste(created_workers, collapse = ", "),
-                                '] include("', conscape_file, '"); nothing')
-
+        conscape_file <- conscape_include("conscape.jl", created_workers)
+        conscape_batch_file <- conscape_include("conscape_batch_distributed.jl", created_workers)
         invisible(juliaEval(conscape_file))
         invisible(juliaEval(conscape_batch_file))
 
@@ -853,10 +885,7 @@ run_conscape <- function(conscape_prep = NULL,
     juliaEval('using ConScape, SparseArrays, Statistics')
 
     # Include files with proper path handling
-    conscape_file <- normalizePath(system.file('extdata', 'conscape.jl', package = 'ConScapeRtools'), winslash = "/")
-    conscape_file <- paste0('include("', conscape_file, '"); nothing')
-
-    invisible(juliaEval(conscape_file))
+    invisible(juliaEval(conscape_include("conscape.jl")))
 
     if(single_rast){
       ## Julia order
@@ -884,6 +913,7 @@ run_conscape <- function(conscape_prep = NULL,
       if(isTRUE(progress)){
         pb <- txtProgressBar(min = 0, max = iters,
                              initial = 0, char = "+", style = 3)
+        on.exit(close(pb), add = TRUE)
       }
 
       for(i in 1:iters){
@@ -909,7 +939,6 @@ run_conscape <- function(conscape_prep = NULL,
         }
       } ## End for loop
     } ## End single ifelse
-    if(exists("pb")) close(pb)
   } ## End parallel ifelse
 
   expected_outputs <- if (isTRUE(single_rast)) 1L else length(hab_target)
@@ -918,6 +947,16 @@ run_conscape <- function(conscape_prep = NULL,
     output_specs = output_specs,
     expected_tiles = expected_outputs
   )
+  batch_diagnostics <- read_conscape_batch_diagnostics(out_dir)
+  # A failed writer can leave a file with the expected name. A complete
+  # file count alone cannot override a failed solve in Julia's job log.
+  if (any(batch_diagnostics$status == "failed", na.rm = TRUE)) {
+    if (isTRUE(mosaic)) {
+      stop("Julia reported failed tiles. Refusing to mosaic. Inspect conscape_batch_diagnostics.csv.",
+           call. = FALSE)
+    }
+    warning("Julia reported failed tiles. Inspect conscape_batch_diagnostics.csv.", call. = FALSE)
+  }
   if (any(!output_validation$ok)) {
     missing_layers <- paste(output_validation$layer[!output_validation$ok], collapse = ", ")
     if (isTRUE(mosaic) && !single_rast) {
@@ -940,7 +979,6 @@ run_conscape <- function(conscape_prep = NULL,
     }
   }
 
-  batch_diagnostics <- read_conscape_batch_diagnostics(out_dir)
   run_diagnostics <- list(
     backend = backend,
     parallel = isTRUE(parallel),
@@ -1002,6 +1040,9 @@ run_conscape <- function(conscape_prep = NULL,
     #   - "averageable" outputs (criticality, sensitivity / elasticity_*): values
     #     are tile-local landscape-summary derivatives, NOT pairwise sums.
     #     They are always mean-mosaicked ("mosaic") regardless of target_mode.
+    # Apply the prepared mask once per surface, preserving the standalone
+    # mosaic_conscape() convention for callers supplying their own zero mask.
+    if (!is.null(target_mask)) target_mask[target_mask == 0] <- NA
     rasters <- lapply(output_specs, function(spec) {
       spec_method <- pick_mosaic_method(spec, target_mode_for_mosaic)
       mosaic_conscape(out_dir = file.path(out_dir, spec$dir),
@@ -1013,13 +1054,6 @@ run_conscape <- function(conscape_prep = NULL,
     })
     names(rasters) <- vapply(output_specs, `[[`, character(1), "layer")
 
-    if(!is.null(conscape_prep) & inherits(conscape_prep, 'ConScapeRtools_prep')){
-      target_mask[target_mask == 0] <- NA
-      rasters <- lapply(rasters, function(x) {
-        x[is.na(target_mask)] <- NA
-        x
-      })
-    }
     out <- c(rasters, list(outdirs = output_dirs, diagnostics = run_diagnostics))
     class(out) <- "ConScapeResults"
   } else {

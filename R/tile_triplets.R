@@ -18,10 +18,13 @@ tile_rast_triplets <- function(r_target,
 
   for (write_dir in dirs) {
     if (!dir.exists(write_dir)) dir.create(write_dir, recursive = TRUE)
-    if (length(list.files(write_dir)) > 0L && !clear_dir) {
+    contents <- list.files(write_dir, full.names = TRUE)
+    if (length(contents) && !clear_dir) {
       stop("Files currently exist in the specified directory. Set `clear_dir = TRUE` to remove these files.")
     }
-    unlink(file.path(write_dir, "*"), force = TRUE)
+    if (length(contents) && unlink(contents, force = TRUE, expand = FALSE) != 0L) {
+      stop("Could not clear tile files. Check permissions or open files.", call. = FALSE)
+    }
   }
 
   cs_tiles <- tiles$cs_tiles
@@ -30,17 +33,16 @@ tile_rast_triplets <- function(r_target,
   resy <- terra::res(r_target)[2]
   n_tiles <- length(cs_tiles)
 
-  tile_extents <- lapply(seq_len(n_tiles), function(i) {
-    te <- cs_tiles[i]
-    terra::ext(
-      terra::xmin(te) - overlap_cells * resx,
-      terra::xmax(te) + overlap_cells * resx,
-      terra::ymin(te) - overlap_cells * resy,
-      terra::ymax(te) + overlap_cells * resy
-    )
-  })
-
+  margin <- overlap_cells * c(resx, resx, resy, resy)
   tile_counts <- function(r) {
+    # Avoid several raster operations on small tiles. Keep large or
+    # file-backed tiles on terra's block-processing path.
+    if (terra::inMemory(r) && terra::ncell(r) <= 65536) {
+      values <- terra::values(r, mat = FALSE)
+      finite <- is.finite(values)
+      return(c(finite = as.numeric(sum(finite)),
+               positive = as.numeric(sum(finite & values > 0))))
+    }
     finite <- is.finite(r)
     c(finite = terra::global(finite, "sum", na.rm = TRUE)[1, 1],
       positive = terra::global(finite & r > 0, "sum", na.rm = TRUE)[1, 1])
@@ -61,9 +63,11 @@ tile_rast_triplets <- function(r_target,
     }
 
     # Crop from the original backing file; pad only the current tile.
-    target_tile <- terra::crop(r_target, tile_extents[[idx]], extend = TRUE)
-    mov_tile <- terra::crop(r_mov, tile_extents[[idx]], extend = TRUE)
-    src_tile <- terra::crop(r_src, tile_extents[[idx]], extend = TRUE)
+    center <- terra::ext(cs_tiles[idx])
+    buffered <- center + margin
+    target_tile <- terra::crop(r_target, buffered, extend = TRUE)
+    mov_tile <- terra::crop(r_mov, buffered, extend = TRUE)
+    src_tile <- terra::crop(r_src, buffered, extend = TRUE)
 
     # Target qualities are part of the RSP problem, not merely an output mask:
     # they define the absorbing-state set in ConScape's GridRSP, which controls
@@ -85,8 +89,7 @@ tile_rast_triplets <- function(r_target,
     # same per-window math that ConScape's dev WindowedProblem uses, executed
     # against the stable bundled Julia API.
     output_target_tile <- if (identical(target_mode, "center")) {
-      terra::extend(terra::crop(target_tile, terra::ext(cs_tiles[idx])),
-                    terra::ext(target_tile))
+      terra::extend(terra::crop(target_tile, center), terra::ext(target_tile))
     } else {
       target_tile
     }

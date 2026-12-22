@@ -1,3 +1,17 @@
+ConScapeRtools 0.4.34
+---------
+* Reused Julia work arrays and graph factorizations across target blocks.
+  Extended block processing to more connectivity and betweenness measures.
+* Sped up tile planning, preparation, landmark aggregation, and mosaicking.
+  Corrected window counts and skipped-tile summaries.
+* Fixed criticality on padded grids and quality sensitivity at zero-quality
+  nodes. Rejected unreliable analytical sensitivity combinations and prevented
+  earlier calculations from affecting later derivatives in the same run.
+* Protected working directories and detected missing tile triplets and failed
+  batch jobs before automatic mosaicking.
+* Expanded numerical comparisons with ConScape.jl and documented buffer
+  convergence, memory use, and sensitivity limitations.
+
 ConScapeRtools 0.4.33
 ---------
 * Isolated Linux command-line Julia processes from R's library search path to

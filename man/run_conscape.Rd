@@ -82,8 +82,8 @@ of \code{out_dir} are removed before writing new results. If \code{FALSE} and
 \code{out_dir} is not empty, the function stops with an error. Do not store
 model objects, source data, or other files that must persist in \code{out_dir}.}
 
-\item{landmark}{Integer coarse-graining window size passed to ConScape's
-\code{coarse_graining()} (default \code{10L}). Larger values aggregate target
+\item{landmark}{Integer window size in cells using the landmark placement
+and neighborhood sums of ConScape's \code{coarse_graining()} (default \code{10L}). Larger values aggregate target
 qualities to fewer cells, reducing computation. When \code{conscape_prep} is
 provided, \code{landmark} is taken from that object. For sensitivity runs with
 \code{conscape_prep}, create the prep object with \code{landmark = 1L} so that target
@@ -92,10 +92,10 @@ qualities are not altered by coarse graining.}
 \item{theta}{Parameter controlling the amount of randomness in paths.
 As \code{theta} approaches 0, movement is increasingly random; as \code{theta}
 increases, paths approach deterministic least-cost paths. Default is \code{0.01}.
-Obtain a landscape-specific value from \code{\link[=tile_design]{tile_design()}}.}
+Reuse the value you chose for \code{\link[=tile_design]{tile_design()}}, which defaults to \code{0.1}.}
 
-\item{distance_scale}{Numerator of the exponential distance-to-proximity
-transformation used by ConScape (i.e., \code{exp(-dist / distance_scale)}).
+\item{distance_scale}{Scale in cost units in the denominator of the
+exponential transformation \code{exp(-dist / distance_scale)}.
 Default is \code{150}. Use the value returned by \code{\link[=tile_design]{tile_design()}} for a
 landscape-calibrated decay. The legacy name \code{exp_d} is accepted as a
 backwards-compatible alias.}
@@ -150,13 +150,16 @@ building the ConScape graph (\code{ConScape.Grid(costs = ...)}). Named
 options are \code{"minuslog"} (default), \code{"inverse"}, \code{"odds_against"},
 \code{"odds_for"}, and \code{"expminus"}. A Julia lambda string such as
 \code{"x -> -log(x)"} may also be supplied, in which case costs are
-constructed with \code{ConScape.mapnz()}.}
+constructed with \code{ConScape.mapnz()}. Custom expressions execute Julia
+code. Use only trusted expressions and preserve case in function names.}
 
 \item{connectivity_function}{ConScape distance or proximity function
 used to build the landscape matrix for metrics. Supported values are
 \code{"expected_cost"} (default), \code{"least_cost_distance"},
 \code{"free_energy_distance"}, \code{"survival_probability"}, and
-\code{"power_mean_proximity"}.}
+\code{"power_mean_proximity"}. The last two already return proximities
+and bypass exponential decay. Quality-weighted betweenness uses
+source and target quality without a proximity multiplier.}
 
 \item{metrics}{Character vector of raster-valued ConScape metrics to
 compute. Supported values are \code{"connected_habitat"},
@@ -251,7 +254,8 @@ When tiled inputs are used with \code{mosaic = FALSE}, the result contains
 single untiled \code{SpatRaster}, returns a multi-layer
 \code{SpatRaster} with one layer per requested metric and/or sensitivity output,
 named by their output identifiers (e.g., \code{"btwn"}, \code{"fcon"},
-\code{"elasticity_quality"}).
+\code{"elasticity_quality"}). Use \code{attr(result, "ConScapeRtools_diagnostics")}
+to inspect the settings and output checks for an untiled run.
 }
 \description{
 Run ConScape on tiled landscapes produced by \code{\link[=conscape_prep]{conscape_prep()}} or on
@@ -277,6 +281,12 @@ When \code{conscape_prep} is \code{NULL}, the function can operate on:
 ConScape is run on the full (untiled) landscape.
 }
 
+Directory inputs carry no target-mode metadata. Automatic mosaicking
+uses the legacy mean for these inputs. Pass the prep object for center
+targets so the runner sums contributions and applies the original mask.
+With only the directories available, set \code{mosaic = FALSE} and apply
+\code{\link[=mosaic_conscape]{mosaic_conscape()}} with \code{method = "sum"} to additive center outputs.
+
 When \code{parallel = TRUE}, parallelization is handled either in R (with
 \code{parallel_R = TRUE}, using \code{future}/\code{future.apply}) or in Julia (with
 \code{parallel_R = FALSE}). For Julia-level parallelism, the \code{distributed}
@@ -285,20 +295,24 @@ workers (\code{TRUE}).
 
 The default run computes \code{connected_habitat} and \code{betweenness_kweighted},
 corresponding to the historical \code{fcon} and \code{btwn} output layers. Additional
-metrics are requested with \code{metrics}. For either or both default metrics
-with \code{connectivity_function = "expected_cost"} and no sensitivity request,
-the Julia runner reuses one sparse factorization and solves at most 128
-target columns at a time. This preserves the full per-tile graph and weights,
-with floating-point reduction differences, without storing all columns of
-the fundamental matrix. Other requests build a single \code{GridRSP} and use
-ConScape's kernels; both default metrics then share their proximity matrix.
+metrics are requested with \code{metrics}. Connected habitat and both node
+betweenness measures share one sparse factorization and process at most
+128 targets per block for expected cost, free energy, survival probability
+and power mean proximity. Each block uses the full tile graph and weights.
+Summing by block can change the last floating-point digits.
+Least-cost connected habitat alone uses ConScape's \code{Grid} directly.
+Combining least-cost distance with k-weighted betweenness, requesting
+criticality or adding sensitivity can require full \code{GridRSP} matrices.
+Quality-weighted betweenness alone always uses blocks.
 Distributed execution keeps at most one tile solve active per worker.
 Each R worker initializes Julia once per assigned tile batch. BLAS thread
 limits apply in every classic execution mode.
 
 Directory inputs must have identical, non-empty sets of \code{.asc} filenames,
-with matching single-layer geometry in each triplet. Manifest and geometry
-errors are rejected before clearing output directories. Incomplete tile outputs stop
+with matching single-layer geometry in each triplet. For a prep object,
+these names must also match the files recorded as written during prep.
+Manifest and geometry errors are rejected before clearing output directories.
+Incomplete tile outputs or failed batch jobs stop
 automatic mosaicking; with \code{mosaic = FALSE}, inspect the warning and
 \code{diagnostics$output_validation} before using any output.
 
@@ -306,7 +320,9 @@ automatic mosaicking; with \code{mosaic = FALSE}, inspect the warning and
 targets. It requires \code{connectivity_function = "expected_cost"} and cannot
 be requested with center-mode prep. Use an untiled run for landscape-level
 criticality, or full-mode tiles for explicitly tile-local estimates, which
-use mean reduction.
+use mean reduction. On padded or masked tiles, criticality totals include
+only retained graph nodes. Missing padding would otherwise make the sum
+missing for every target.
 The classic ConScape graph retains its largest connected component. Runs
 now stop if that pruning would discard positive-quality cells with positive
 affinities. Analyze disconnected components separately rather than treating
@@ -322,7 +338,14 @@ specification to \code{sensitivity}. These surfaces are computed after the
 for example \code{"elasticity_quality"} or \code{"elasticity_affinity_cost_linked"}.
 Analytical sensitivity requires a ConScape installation that provides
 \code{ConScape.sensitivity}; when that function is unavailable the Julia runner
-stops with an explicit message.
+stops with an explicit message. Source and target qualities must agree
+on retained nodes after masking, thresholding and any coarse graining.
+See \code{\link[=conscape_sensitivity]{conscape_sensitivity()}} for supported analytical combinations.
+The runner rejects unsupported settings before clearing outputs.
+Analytical quality sensitivity and eigenanalysis need a square matrix.
+If some retained nodes have zero quality, the runner warns and includes
+those nodes as zero-weight target columns for sensitivity. Allow memory
+for a full node-by-node matrix and additional solver work arrays.
 
 Tiled sensitivity uses the same tiling machinery as the default metric
 outputs but with two important constraints:

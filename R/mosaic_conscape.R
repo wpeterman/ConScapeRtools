@@ -39,8 +39,9 @@
 #'   or a CRS taken from a `SpatRaster`. If `NULL` (default), the CRS of
 #'   the first tile is retained.
 #' @param chunk_size Maximum number of raster sources per reduction batch.
-#'   Intermediate batches are reduced recursively, using disk-backed,
-#'   double-precision rasters. A value of 1 uses pairwise reduction (2 sources).
+#'   Batches are reduced recursively using double-precision files. Small
+#'   batches can keep per-tile values and validity masks in memory until
+#'   the batch is combined. A value of 1 uses pairwise reduction (2 sources).
 #'   Smaller batches limit memory pressure but increase temporary-file I/O.
 #'
 #' @details
@@ -291,16 +292,20 @@ mosaic_conscape <- function(out_dir,
       part <- combine(groups[[i]], "merge", trim = TRUE)
     } else {
       layers <- lapply(groups[[i]], read_tile)
-      # Raster arithmetic streams through terra; no full values() or xy matrix.
+      # Let terra keep small groups in memory. Cap the combined size of
+      # cleaned cells at 8 MiB before forcing per-tile files. Batch results
+      # always go to disk, regardless of the number of input groups.
+      small <- sum(vapply(layers, terra::ncell, numeric(1))) <= 1024^2
+      scratch <- function() if (small) "" else temp_raster()
       clean <- lapply(layers, function(x) {
         valid <- if (method == "sum") is.finite(x) else !is.na(x)
-        terra::ifel(valid, x, 0, filename = temp_raster(), wopt = wopt)
+        terra::ifel(valid, x, 0, filename = scratch(), wopt = wopt)
       })
       part <- terra::mosaic(terra::sprc(clean), fun = "sum",
                             filename = temp_raster(), wopt = wopt)
       if (method == "mosaic") {
         present <- lapply(layers, function(x) {
-          terra::ifel(is.na(x), 0, 1, filename = temp_raster(), wopt = wopt)
+          terra::ifel(is.na(x), 0, 1, filename = scratch(), wopt = wopt)
         })
         count <- terra::mosaic(terra::sprc(present), fun = "sum",
                                filename = temp_raster(), wopt = wopt)

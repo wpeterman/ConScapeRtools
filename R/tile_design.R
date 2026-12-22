@@ -324,8 +324,8 @@ tile_design <- function(r_mov,
     tile_width_source <- "overlap_area_factor"
   }
   requested_tile_width <- ceiling(raw_tile_width / resx) * resx
-  tile_layout <- make_tiles(
-    r = r_mov,
+  tile_layout <- tile_dimensions(
+    resx = resx,
     tile_d = requested_tile_width,
     tile_trim = cell_aligned_trim,
     landmark = landmark
@@ -356,7 +356,8 @@ tile_design <- function(r_mov,
     tile_width_source = tile_width_source,
     max_tile_cells = max_tile_cells,
     landmark = landmark,
-    expected_tile_count = length(tile_layout$tile_num),
+    expected_tile_count = ceiling(ncol(r_mov) / tile_layout$tile_cells) *
+      ceiling(nrow(r_mov) / tile_layout$tile_cells),
     tile_cells = tile_layout$tile_cells,
     overlap_cells = tile_layout$overlap_cells,
     overlap_area_factor = as.numeric(realized_overlap_area_factor),
