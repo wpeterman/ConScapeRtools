@@ -67,8 +67,20 @@ jobs:
 
       - name: Install registered ConScape for integration tests
         if: matrix.config.r == 'release'
-        run: julia --startup-file=no -e 'using Pkg; Pkg.add(PackageSpec(name="ConScape", version="0.3.0")); Pkg.status()'
         shell: bash
+        run: |
+          julia --startup-file=no -e '
+            using Pkg
+            packages = [PackageSpec(name="ConScape", version="0.3.0")]
+            # FreeType2_jll needs @rpath/libbz2.1.0.dylib on macOS.
+            # Bzip2_jll 1.0.11 ships a different install name.
+            if Sys.isapple()
+                push!(packages, PackageSpec(name="Bzip2_jll", version="1.0.9"))
+            end
+            Pkg.add(packages)
+            Pkg.status()
+            using ConScape
+          '
 
       - name: Test real Julia workflows
         if: matrix.config.r == 'release'
