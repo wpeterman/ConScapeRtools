@@ -1,0 +1,539 @@
+---
+title: "04. Map sensitivity and criticality"
+author: "Bill Peterman"
+output:
+  rmarkdown::html_vignette:
+    number_sections: true
+    toc: true
+vignette: >
+  %\VignetteIndexEntry{04. Map sensitivity and criticality}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+# Draw raster maps with 32 colors rather than terra's default 100. The maps
+# look the same, and their stored images are smaller.
+options(terra.pal = terra::map.pal("viridis", 32))
+library(ConScapeRtools)
+library(terra)
+
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment  = "#>",
+  fig.width  = 6.5,
+  fig.height = 4.25,
+  warning  = FALSE,
+  message  = FALSE
+)
+
+# Steps that need Julia are shown with eval = FALSE so the vignette builds
+# without it. Chunks that only describe settings or memory run normally.
+```
+
+# What this vignette covers
+
+Connected habitat (`fcon`) and betweenness (`btwn`) describe the landscape
+as it is. Sensitivity and criticality ask what would happen if the landscape
+changed:
+
+* **Sensitivity** measures how much a landscape-wide connectivity total
+  would change after a small change in habitat quality, affinity, or cost
+  at one cell.
+* **Criticality** measures how much that total would fall if one cell were
+  removed entirely.
+
+Both point to the places where restoration or habitat loss would matter
+most. This vignette explains what the two measures mean, how to request
+them, how to run them with and without tiles, and how to read the maps. It
+assumes you have worked through
+`vignette("v01-getting-started", package = "ConScapeRtools")`. Steps that
+need Julia are shown but not run.
+
+# What sensitivity measures
+
+## The landscape total
+
+With `landscape_measure = "sum"`, the default, sensitivity is computed for
+one landscape-wide number, the total connected habitat:
+
+```text
+F = sum over all cells i and j of  q[i] * K[i, j] * q[j]
+
+K[i, j] = exp(-expected_cost[i, j] / distance_scale)
+```
+
+Here `q` is habitat quality and `K[i, j]` is the proximity between cells
+`i` and `j`, which falls from 1 toward 0 as the expected cost of moving
+between them grows. `F` is large when high-quality habitat lies close, in
+cost terms, to other high-quality habitat. In an untiled run with
+`landmark = 1L` and the default settings, `F` equals the sum of the `fcon`
+map, which makes it easy to compute.
+
+The alternative, `landscape_measure = "eigenanalysis"`, uses the dominant
+eigenvalue of the same pairwise matrix, a summary related to
+metapopulation capacity. It depends on the whole landscape at once, so it
+is hard to approximate with tiles.
+
+## Sensitivity and elasticity
+
+A **sensitivity** is the derivative of `F` with respect to a quantity at one
+cell: the change in `F` per unit change in, say, habitat quality at that
+cell. Its units are units of `F` per unit of the quantity, so sensitivities
+for quality and for affinity cannot be compared directly.
+
+An **elasticity** multiplies each sensitivity by the current value of the
+quantity at the cell. It describes the response to a proportional change:
+
+* Raising the quantity at a cell by 1 percent changes `F` by about 0.01
+  times the cell's elasticity, in the units of `F`.
+* Dividing the elasticity by `F` gives the percent change in `F` for a 1
+  percent change at the cell. This form compares easily across landscapes
+  and layers.
+
+Elasticities are the default (`unitless = TRUE`). A positive value marks a
+cell where an increase would add connected habitat, and a negative value a
+cell where an increase would remove some. A large value does not mean that
+a cell is well connected now. It means that the landscape total responds
+strongly to change there.
+
+## Choose what to perturb
+
+The `wrt` ("with respect to") argument names the quantity that changes at
+each cell. Each requested value becomes one output layer.
+
+| `wrt` | What changes at the cell | Output layer |
+|:--|:--|:--|
+| `"Q"` | Habitat quality, as both a source and a target | `elasticity_quality` |
+| `"A"` | The cell's affinity, with edge costs held fixed | `elasticity_affinity` |
+| `"C"` | The costs of edges into the cell, with affinities held fixed | `elasticity_cost` |
+| `"A&C=f(A)"` | The cell's affinity, with costs following through `cost_function` | `elasticity_affinity_cost_linked` |
+| `"C&A=f(C)"` | The costs of edges into the cell, with affinities following | `elasticity_cost_affinity_linked` |
+
+With `unitless = FALSE`, each name starts with `sensitivity_` instead of
+`elasticity_`.
+
+ConScape builds each graph edge from the affinity of the cell it leads into
+(diagonal edges are divided by the square root of 2). Changing one cell's
+value in the affinity raster therefore changes the edges into that cell,
+and the affinity layers describe the response to that cell's raster value.
+In the randomized shortest-path model, affinities set which neighbor a
+random walker prefers, and costs set the penalty for each step. In
+ConScapeRtools, costs are derived from affinities through `cost_function`
+(default `"minuslog"`), so the linked form `"A&C=f(A)"` usually matches a
+real change in permeability, such as restoring a corridor. `"A"` alone
+changes the walker's preferences while leaving every step's cost unchanged.
+
+Kivimäki et al. (2024) derived the affinity and cost sensitivities used here
+and showed that they behave as a signed centrality measure, able to
+pinpoint both strong and weak parts of a movement network.
+
+# Install the sensitivity build
+
+Sensitivity needs functions from the `sensitivity` branch of ConScape, which
+is not part of the registered ConScape release. Install it once per machine:
+
+```{r sensitivity-setup, eval = FALSE}
+jl_home <- "/path/to/julia/bin"   # folder that holds the Julia executable
+conscape_sensitivity_setup(jl_home)
+
+# If an older ConScape is pinned and will not move:
+# conscape_sensitivity_setup(jl_home, force = TRUE)
+```
+
+ConScapeRtools never installs or switches Julia packages during a normal
+run. If the sensitivity functions are missing, `run_conscape()` stops before
+it changes any files and tells you to run the setup. After installing,
+restart Julia with `conscape_julia_stop()` before the next run. A later
+`Pkg.add("ConScape")` can switch the environment back to the registered
+release; see `?conscape_sensitivity_setup` for this and for platform notes.
+
+# Specify the outputs
+
+`conscape_sensitivity()` records which layers to compute and how. It does
+not need Julia, so you can check the specification before a long run:
+
+```{r sensitivity-spec}
+sens <- conscape_sensitivity(
+  wrt               = c("Q", "A&C=f(A)"),  # quality and linked permeability
+  landscape_measure = "sum",               # total connected habitat
+  unitless          = TRUE                 # elasticities
+)
+sens
+summary(sens)
+```
+
+**How to read the output:**
+
+* `wrt` lists the quantities to perturb, so this run will write
+  `elasticity_quality` and `elasticity_affinity_cost_linked`.
+* `method = "analytical"` computes exact derivatives in one pass. The
+  alternative, `"simulation"`, is described below.
+* `unitless = TRUE` returns elasticities rather than raw sensitivities.
+* `require_landmark_one = TRUE` makes `run_conscape()` stop unless
+  `landmark = 1L`, because coarse graining would make target quality differ
+  from source quality.
+* `one_out_of` applies only to the simulation method, `diagvalue = NULL`
+  keeps ConScape's diagonal of the proximity matrix, and
+  `target_equal_source = TRUE` is required by the current sensitivity
+  implementation.
+
+Two shortcuts give the same kind of object: `sensitivity = TRUE` in
+`run_conscape()` uses the defaults, and a character vector such as
+`sensitivity = "Q"` is read as `conscape_sensitivity(wrt = "Q")`.
+
+# Run sensitivity without tiles
+
+## Check the memory first
+
+Analytical quality sensitivity and eigenanalysis need a dense matrix with
+one row and one column for every cell in the graph. That matrix needs 8
+bytes per entry, and the calculation holds more than one such matrix at a
+time:
+
+```{r sensitivity-memory}
+side  <- c(40, 100, 200, 400)   # width of a square landscape in cells
+nodes <- side^2                  # cells in the graph
+data.frame(side_cells    = side,
+           nodes         = nodes,
+           gb_per_matrix = 8 * nodes^2 / 1e9)
+```
+
+**How to read the table:** memory grows with the fourth power of the
+landscape width. A 100 by 100 cell landscape needs 0.8 GB for each dense
+matrix, and a 200 by 200 cell landscape needs 12.8 GB. Untiled sensitivity
+is therefore practical for small landscapes and for crops of large ones.
+Beyond that, tiles are the only option, at the cost of the approximation
+described below.
+
+## Run it
+
+An untiled run computes the derivative of the true landscape total, so
+prefer it whenever the landscape fits. This example uses the same 40 by 40
+cell crop and calibration as the earlier vignettes:
+
+```{r untiled-sensitivity, eval = FALSE}
+habitat  <- rast(system.file("extdata", "suitability.asc", package = "ConScapeRtools"))
+affinity <- rast(system.file("extdata", "affinity.asc", package = "ConScapeRtools"))
+td <- readRDS(system.file("extdata", "validation", "calibration.rds",
+                          package = "ConScapeRtools"))
+
+demo_extent <- ext(xmin(habitat), xmin(habitat) + 40 * res(habitat)[1],
+                   ymax(habitat) - 40 * res(habitat)[2], ymax(habitat))
+habitat_demo  <- crop(habitat,  demo_extent, snap = "near")
+affinity_demo <- crop(affinity, demo_extent, snap = "near")
+
+sens_run <- run_conscape(
+  target_qualities = habitat_demo,
+  source_qualities = habitat_demo,   # must match the target qualities
+  affinities       = affinity_demo,
+  out_dir          = file.path(tempdir(), "v04_sensitivity"),
+  theta            = td$theta,
+  distance_scale   = td$distance_scale,
+  landmark         = 1L,             # required; the default for rasters is 10
+  metrics          = "connected_habitat",
+  sensitivity      = sens,
+  jl_home          = jl_home
+)
+names(sens_run)
+```
+
+The result is a `SpatRaster` with the layers `fcon`, `elasticity_quality`,
+and `elasticity_affinity_cost_linked`. Keep three settings in mind:
+
+* Pass `landmark = 1L` explicitly. For raster inputs, `run_conscape()`
+  defaults to `landmark = 10L`, which a sensitivity run refuses.
+* Use the same raster for target and source qualities.
+* The defaults `connectivity_function = "expected_cost"` and
+  `cost_function = "minuslog"` support every analytical option.
+
+## Read the maps
+
+Map the elasticities, then express them relative to the landscape total:
+
+```{r read-sensitivity, eval = FALSE}
+plot(sens_run[[c("elasticity_quality", "elasticity_affinity_cost_linked")]])
+
+# Total connected habitat, the quantity being differentiated
+F_total <- global(sens_run[["fcon"]], "sum", na.rm = TRUE)[[1]]
+
+# Percent change in total connected habitat for a 1 percent change at a cell
+rel_quality  <- sens_run[["elasticity_quality"]] / F_total
+rel_affinity <- sens_run[["elasticity_affinity_cost_linked"]] / F_total
+plot(c(rel_quality, rel_affinity))
+
+# Check: the quality elasticities add up to twice the total
+global(sens_run[["elasticity_quality"]], "sum", na.rm = TRUE)[[1]] / F_total
+```
+
+**How to read these plots:**
+
+* `elasticity_quality` is never negative, because better habitat cannot
+  lower the total. It is highest where high-quality habitat lies close, in
+  cost terms, to other high-quality habitat.
+* `elasticity_affinity_cost_linked` can take either sign. Large positive
+  values mark cells where better permeability would add the most connected
+  habitat. Negative values mark cells where higher permeability would lower
+  the total.
+* After dividing by `F_total`, a value of 0.005 means that a 1 percent
+  increase at that cell would raise total connected habitat by about 0.005
+  percent.
+* The last line should print a number within rounding of 2. Doubling every
+  habitat quality would quadruple the total, so the quality elasticities add
+  up to twice the total. A different value means that the run used other
+  settings, such as tiles, `landmark > 1`, or a custom diagonal, and the
+  conversion above no longer applies.
+
+# Choose the analytical or simulated method
+
+The analytical method is exact and fast, but the current sensitivity
+branch supports it only for some settings:
+
+| Perturbed quantity | Analytical method supports | Otherwise |
+|:--|:--|:--|
+| Quality (`"Q"`) | Any connectivity function (survival probability needs `theta = 1`), default diagonal | Simulation for a custom `diagvalue` |
+| Affinity or cost (`"A"`, `"C"`) | `"expected_cost"`, or `"survival_probability"` and `"power_mean_proximity"` with `theta = 1` | Simulation |
+| Linked affinity (`"A&C=f(A)"`) | As for affinity, with `cost_function` `"minuslog"` or `"inverse"` | Simulation for other named cost functions |
+| Linked cost (`"C&A=f(C)"`) | As for affinity, with `cost_function = "minuslog"` | Simulation, except with the odds transformations |
+
+Linked derivatives always need a named cost function, because a custom cost
+expression loses the link between affinity and cost. `run_conscape()`
+checks these combinations before it removes any output.
+
+The simulation method perturbs nodes or edges one at a time and recomputes
+the total, so it can need a separate graph solve for each one. Use
+`one_out_of` to perturb a subset while you test the settings:
+
+```{r simulation, eval = FALSE}
+sens_sim <- conscape_sensitivity(
+  wrt        = "C&A=f(C)",
+  method     = "simulation",
+  one_out_of = 10L   # perturb one of every 10 nodes or edges
+)
+```
+
+# Run sensitivity on tiles
+
+When the landscape is too large for one graph, compute sensitivity on tiles.
+Build a separate prep object for it with three settings:
+
+* `target_mode = "full"`, so that every cell in a buffered tile is a target.
+  Center mode makes only the center cells targets, which breaks the
+  requirement that target quality equals source quality, and
+  `run_conscape()` refuses it.
+* `landmark = 1L`, so coarse graining leaves target quality unchanged.
+* `target_threshold = 0`, the default. The threshold applies to the target
+  raster only, so any other value makes targets differ from sources.
+
+```{r tiled-sensitivity, eval = FALSE}
+prep_sens <- conscape_prep(
+  tile_d           = td$tile_d,
+  tile_trim        = td$tile_trim,
+  landmark         = 1L,
+  target_mode      = "full",
+  target_threshold = 0,
+  asc_dir          = file.path(tempdir(), "v04_sensitivity_tiles"),
+  r_target = habitat, r_src = habitat, r_mov = affinity,
+  clear_dir        = TRUE
+)
+
+sens_tiled <- run_conscape(
+  conscape_prep  = prep_sens,
+  out_dir        = file.path(tempdir(), "v04_sensitivity_run"),
+  theta          = td$theta,
+  distance_scale = td$distance_scale,
+  metrics        = "connected_habitat",
+  sensitivity    = sens,
+  jl_home        = jl_home,
+  parallel       = TRUE,
+  workers        = 4,
+  blas_threads   = 1L
+)
+sens_tiled$diagnostics$mosaic_method
+```
+
+Memory now depends on the size of one buffered tile, not the landscape. With
+the recorded calibration, each tile is small:
+
+```{r tile-memory}
+td <- readRDS(system.file("extdata", "validation", "calibration.rds",
+                          package = "ConScapeRtools"))
+tile_side <- td$centersize + 2 * td$buffer   # buffered tile width in cells
+c(tile_side = tile_side, nodes = tile_side^2,
+  mb_per_matrix = 8 * tile_side^4 / 1e6)
+```
+
+**How to read the output:** a 30 by 30 cell buffered tile has 900 cells and
+needs about 6.5 MB for each dense matrix, so tiled sensitivity runs
+comfortably on this design. Multiply by `workers` when tiles run in
+parallel.
+
+Every layer of a full-mode run, including `fcon`, is reassembled with
+`method = "mosaic"`: the buffer is trimmed from each tile, so each cell
+takes its value from the tile whose center contains it. Tiled sensitivity
+is still an approximation. Each tile differentiates its own total, the
+connected habitat inside that tile, not the landscape total, so the map is
+reliable only where buffers capture the paths that matter. Two consequences
+follow:
+
+* The conversion by `F_total` and the check that the quality elasticities
+  sum to twice the total do not apply to tiled results.
+* Check the approximation on a crop that also runs untiled. Compare the
+  tiled and untiled elasticity maps as in
+  `vignette("v03-validation-performance", package = "ConScapeRtools")`,
+  widen the buffer, and confirm that the differences shrink.
+
+Prefer `landscape_measure = "sum"` for tiled runs, and run untiled whenever
+the landscape fits in one graph.
+
+# Criticality
+
+Criticality removes one cell at a time and records how much total connected
+habitat falls. For each target cell, ConScape sets the cell's source and
+target qualities to 0 and its affinities to a value near 0, recomputes the
+total, and reports the reference total minus the new total. The value
+combines both of the cell's roles: as habitat, and as a route between other
+habitat.
+
+```{r criticality, eval = FALSE}
+crit_run <- run_conscape(
+  target_qualities = habitat_demo,
+  source_qualities = habitat_demo,
+  affinities       = affinity_demo,
+  out_dir          = file.path(tempdir(), "v04_criticality"),
+  theta            = td$theta,
+  distance_scale   = td$distance_scale,
+  landmark         = 1L,   # with landmark > 1, only coarse targets get values
+  metrics          = c("connected_habitat", "criticality"),
+  jl_home          = jl_home
+)
+
+F_total <- global(crit_run[["fcon"]], "sum", na.rm = TRUE)[[1]]
+plot(100 * crit_run[["criticality"]] / F_total,
+     main = "Percent of connected habitat lost")
+```
+
+**How to read the map:** each value is the loss in total connected habitat,
+in the units of `F_total`, if that cell were removed, so dividing by
+`F_total` gives the percent of the total that the cell supports. Cells that
+are not targets are `NA`. A negative value means that the total rose when
+the cell was removed. Criticality describes the complete loss of a cell,
+whereas an elasticity describes a small change, so compare the two maps by
+their patterns rather than their magnitudes.
+
+Criticality has three practical limits:
+
+* It requires `connectivity_function = "expected_cost"`.
+* It cannot be split across tile centers, so `run_conscape()` stops for
+  center-mode preps. Run it untiled for landscape-level values, or on a
+  `target_mode = "full"` prep for tile-local estimates. On padded or masked
+  tiles, the totals include only the cells retained in the graph.
+* It repeats the whole calculation once per target cell, so its run time
+  grows steeply with the number of cells. Test it on a small crop first, and
+  expect the first tile of a large run to take many minutes.
+
+# Troubleshooting
+
+**"ConScape.sensitivity is unavailable".** The sensitivity build is not
+installed in the active Julia environment. Run
+`conscape_sensitivity_setup(jl_home)`, then restart Julia with
+`conscape_julia_stop()`.
+
+**"ConScape sensitivity requires landmark = 1L".** Pass `landmark = 1L` to
+`run_conscape()` for raster inputs, or rebuild the prep object with
+`landmark = 1L`.
+
+**"ConScape sensitivity is not valid under target_mode = "center"".**
+Rebuild the prep object with `target_mode = "full"` and `landmark = 1L`.
+
+**"Sensitivity requires equal source and target qualities at every retained
+node".** Use the same raster for target and source qualities, keep
+`target_threshold = 0`, and check that the habitat mask and `landmark` do not
+change the targets.
+
+**"Analytical affinity and cost sensitivities require expected_cost ...".**
+The connectivity settings are outside what the analytical method supports.
+Change `connectivity_function` or `theta`, or use
+`conscape_sensitivity(..., method = "simulation")`.
+
+**Julia prints "Sensitivity requires a square matrix including zero-quality
+nodes".** Some retained cells have zero quality. ConScapeRtools keeps them
+as zero-weight targets so the matrix stays square. The message is a
+reminder that this needs memory for every retained cell.
+
+**A criticality run seems stuck at 0 percent, or later calls fail with
+`UndefVarError: conscape not defined`.** See the troubleshooting section of
+`vignette("v03-validation-performance", package = "ConScapeRtools")`.
+
+# Quick reference
+
+```{r quick-reference, eval = FALSE}
+# 1. Install the sensitivity build once per machine
+conscape_sensitivity_setup(jl_home)
+
+# 2. Specify the layers
+sens <- conscape_sensitivity(wrt = c("Q", "A&C=f(A)"))
+
+# 3. Untiled run (preferred when the landscape fits)
+sens_run <- run_conscape(target_qualities = habitat_demo,
+                         source_qualities = habitat_demo,
+                         affinities = affinity_demo,
+                         out_dir = "sensitivity_run",
+                         theta = td$theta, distance_scale = td$distance_scale,
+                         landmark = 1L, metrics = "connected_habitat",
+                         sensitivity = sens, jl_home = jl_home)
+F_total <- global(sens_run[["fcon"]], "sum", na.rm = TRUE)[[1]]
+plot(sens_run[["elasticity_quality"]] / F_total)
+
+# 4. Tiled run on a full-mode prep
+prep_sens <- conscape_prep(tile_d = td$tile_d, tile_trim = td$tile_trim,
+                           landmark = 1L, target_mode = "full",
+                           asc_dir = "sensitivity_tiles",
+                           r_target = habitat, r_src = habitat,
+                           r_mov = affinity, clear_dir = TRUE)
+sens_tiled <- run_conscape(conscape_prep = prep_sens,
+                           out_dir = "sensitivity_tiled_run",
+                           theta = td$theta,
+                           distance_scale = td$distance_scale,
+                           sensitivity = sens, jl_home = jl_home)
+
+# 5. Criticality on a small untiled crop
+crit_run <- run_conscape(target_qualities = habitat_demo,
+                         source_qualities = habitat_demo,
+                         affinities = affinity_demo,
+                         out_dir = "criticality_run",
+                         theta = td$theta, distance_scale = td$distance_scale,
+                         landmark = 1L, metrics = "criticality",
+                         jl_home = jl_home)
+```
+
+## Summary of key functions
+
+| Function | Purpose |
+|:---------|:--------|
+| `conscape_sensitivity_setup()` | Install the ConScape build that provides sensitivity |
+| `conscape_sensitivity()` | Specify which sensitivity or elasticity layers to compute |
+| `run_conscape(sensitivity = ...)` | Compute sensitivity layers, untiled or on tiles |
+| `run_conscape(metrics = "criticality")` | Compute the loss in connected habitat when each cell is removed |
+| `conscape_prep(target_mode = "full", landmark = 1L)` | Build tiles that tiled sensitivity and criticality accept |
+
+# Where to go next
+
+| If you want to | Read |
+|:---------------|:-----|
+| Run the basic workflow from start to finish | `vignette("v01-getting-started", package = "ConScapeRtools")` |
+| Choose tile widths, `theta`, and `distance_scale` | `vignette("v02-tile-design", package = "ConScapeRtools")` |
+| Validate tiled results and run large landscapes | `vignette("v03-validation-performance", package = "ConScapeRtools")` |
+| Look up a term used in these vignettes | `?"ConScapeRtools-glossary"` |
+
+# References
+
+- Kivimäki, I., B. Van Moorter, and M. Saerens. 2024. Sensitivity to
+  network perturbations in the randomized shortest paths framework: theory
+  and applications in ecological connectivity. Journal of Physics:
+  Complexity. <https://doi.org/10.1088/2632-072X/ad4841>
+
+- Van Moorter, B., I. Kivimäki, A. Noack, R. Devooght, M. Panzacchi, K. R.
+  Hall, P. Leleux, and M. Saerens. 2023. Accelerating advances in landscape
+  connectivity modelling with the ConScape library. Methods in Ecology and
+  Evolution 14:133--145. <https://doi.org/10.1111/2041-210X.13850>

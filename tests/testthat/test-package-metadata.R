@@ -44,7 +44,7 @@ test_that("worked ConScape dev backend example is available", {
   expect_match(example, "affinity.asc")
 })
 
-test_that("Tiled ConScape vignette documents validation and dev-backend status", {
+test_that("validation vignette documents validation and dev-backend status", {
   # This test inspects the vignette source. It only runs against the source
   # checkout (devtools::test() or R CMD check on the .tar.gz), not against an
   # installed binary, because installed packages keep vignettes under
@@ -52,7 +52,7 @@ test_that("Tiled ConScape vignette documents validation and dev-backend status",
   # shipped. Use testthat::local_edition(3) `skip_*` patterns to bail out
   # gracefully when the source is unreachable.
   vignette_file <- testthat::test_path(
-    "..", "..", "vignettes", "Tiled_ConScape_Validation_and_Performance.Rmd"
+    "..", "..", "vignettes", "v03-validation-performance.Rmd"
   )
   skip_if_not(
     file.exists(vignette_file),
@@ -62,10 +62,10 @@ test_that("Tiled ConScape vignette documents validation and dev-backend status",
   vignette <- paste(readLines(vignette_file, warn = FALSE), collapse = "\n")
 
   # Title + structure
-  expect_match(vignette, "Tiled ConScape: Validation and Performance", fixed = TRUE)
-  expect_match(vignette, "# Identity Validation", fixed = TRUE)
+  expect_match(vignette, "03. Validate tiled results and scale up", fixed = TRUE)
+  expect_match(vignette, "# Identity validation", fixed = TRUE)
   expect_match(vignette, "Results: wall-clock timing", fixed = TRUE)
-  expect_match(vignette, "# Decision Tree", fixed = TRUE)
+  expect_match(vignette, "# Decision tree", fixed = TRUE)
   expect_match(vignette, "# Troubleshooting", fixed = TRUE)
 
   # Stable-backend run examples (both parameterizations)
@@ -73,7 +73,7 @@ test_that("Tiled ConScape vignette documents validation and dev-backend status",
   expect_match(vignette, "center_prep <- conscape_prep", fixed = TRUE)
 
   # Dev backend is documented, pinned, and explicitly flagged as nonfunctional.
-  expect_match(vignette, "# Experimental: Dev Backend", fixed = TRUE)
+  expect_match(vignette, "# Experimental: development backend", fixed = TRUE)
   expect_match(vignette, "9aa05cc0b0c22b9d815d3051925010a2344eada0", fixed = TRUE)
   expect_match(vignette, "MethodError: no method matching write", fixed = TRUE)
   expect_match(vignette, "disabled in this release", fixed = TRUE)

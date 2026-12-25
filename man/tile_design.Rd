@@ -21,140 +21,162 @@ tile_design(
 )
 }
 \arguments{
-\item{r_mov}{\code{SpatRaster} representing movement affinities/permeability.
-Use a projected coordinate reference system with linear units matching
-\code{max_d}. Values should be higher where movement is easier.}
+\item{r_mov}{Single-layer \code{SpatRaster} of affinities (higher values mean
+easier movement) with square cells. Use a projected coordinate reference
+system whose linear units match \code{max_d}. Only the cell size and the
+maximum value are used.}
 
-\item{r_source}{Optional \code{SpatRaster} representing source quality
-(default \code{NULL}). If only \code{r_target} is provided, it is used for both
-source and target.}
+\item{r_source, r_target}{Single-layer \code{SpatRaster} objects of source and
+target quality. Supply at least one; when only one is supplied, it is
+used for both. Only their maximum values are used, to give the center
+cell of the calibration landscape positive quality.}
 
-\item{r_target}{Optional \code{SpatRaster} representing target quality
-(default \code{NULL}). If only \code{r_source} is provided, it is used for both
-source and target.}
+\item{max_d}{Maximum movement distance through ideal habitat, in the map
+units of \code{r_mov} (usually meters). This is the distance at which
+proximity falls to \code{calibration_threshold}. Take it from dispersal data
+or the literature for the species.}
 
-\item{max_d}{Presumed maximum movement distance through ideal habitat,
-in the same map units as the raster CRS (typically meters). Used to
-calibrate the exponential distance–decay parameter.}
+\item{theta}{Positive number controlling how random the movement paths
+are. Values near 0 give nearly random walks; large values approach
+least-cost paths. Default \code{0.1}. Pass the same value to \code{\link[=run_conscape]{run_conscape()}},
+because \code{distance_scale} is calibrated for this \code{theta}.}
 
-\item{theta}{Parameter controlling path randomness in the randomized
-shortest–path model (\code{GridRSP}). As \code{theta} approaches 0, movement
-becomes increasingly random; large values approach deterministic
-least–cost paths. Default is \code{0.1}.}
+\item{jl_home}{Path to the \code{bin} folder that holds the Julia executable.
+Run \code{Sys.BINDIR} in Julia to print it.}
 
-\item{jl_home}{Path to the \code{bin} directory where the Julia executable
-resides. This is passed to \code{JuliaConnectoR} and used to initialize
-the ConScape / ConScapeR environment.}
+\item{calibration_threshold}{Proximity at \code{max_d}, between 0 and 1. Default
+\code{0.025} means that a cell \code{max_d} away through ideal habitat carries
+0.025 times the weight of a cell reached at zero cost. Smaller values make
+proximity decay faster.}
 
-\item{calibration_threshold}{Proximity target used to calibrate
-\code{distance_scale} at \code{max_d}. Default is \code{0.025}.}
+\item{trim_threshold}{Proximity at the buffer edge, between 0 and 1.
+\code{tile_trim} is set to the smallest sampled distance beyond which every
+cell's proximity is at or below this value. Smaller values give wider
+buffers. Default \code{0.01}. This bounds proximity on the calibration
+landscape only, not the error on a real landscape.}
 
-\item{trim_threshold}{Maximum sampled proximity at or beyond the suggested
-buffer distance on the calibration landscape. Not a bound on total
-raster error. Smaller values create larger tile overlaps.
-Default is \code{0.01}.}
+\item{tile_width}{Optional tile center width in map units. Use it when
+memory or run time requires a specific tile size. Default \code{NULL} lets
+\code{max_tile_cells} or \code{overlap_area_factor} set the width.}
 
-\item{tile_width}{Optional target interior tile width in map units. Use this
-when memory or runtime constraints require a specific tile size. If \code{NULL},
-\code{max_tile_cells} or \code{overlap_area_factor} determines the tile width.}
+\item{max_tile_cells}{Optional number of center cells per tile, used when
+\code{tile_width} is \code{NULL}. The center is made \code{ceiling(sqrt(max_tile_cells))}
+cells wide and then rounded up to a multiple of \code{landmark}, so the actual
+number of center cells is at least this value. Supply \code{tile_width} or
+\code{max_tile_cells}, not both.}
 
-\item{max_tile_cells}{Optional approximate maximum number of interior cells
-per tile. Used only when \code{tile_width} is \code{NULL}.}
+\item{overlap_area_factor}{Desired ratio of buffered tile area to center
+area, used when \code{tile_width} and \code{max_tile_cells} are both \code{NULL}. Must be
+greater than 1. Default \code{2}, which picks the center width at which a
+buffered tile covers about twice the area of its center. Rounding the
+width up makes the realized factor slightly smaller.}
 
-\item{overlap_area_factor}{Desired ratio of extended tile area to retained
-interior tile area when \code{tile_width} and \code{max_tile_cells} are both \code{NULL}.
-The default \code{2} chooses the smallest interior tile width that keeps the
-per-tile computational area near twice the retained area before landmark
-rounding.}
+\item{landmark}{Positive integer giving the coarse-graining window width in
+cells. \code{tile_d} and \code{tile_trim} are rounded up to multiples of it, exactly
+as in \code{\link[=conscape_prep]{conscape_prep()}}. Default \code{10L}. Pass the same value to
+\code{\link[=conscape_prep]{conscape_prep()}}.}
 
-\item{landmark}{Integer coarse-graining window size used to round tile width
-and trim to the same landmark-aligned grid used by \code{\link[=conscape_prep]{conscape_prep()}}.}
-
-\item{stop_julia}{Logical. If \code{TRUE} (default), close the Julia session when
-\code{tile_design()} exits. Set to \code{FALSE} to keep Julia open for faster
-repeated calls with the same Julia path and process settings. Use
-\code{\link[=conscape_julia_stop]{conscape_julia_stop()}} when finished.}
+\item{stop_julia}{Logical. If \code{TRUE} (default), close Julia when the
+function exits. Set \code{FALSE} to keep Julia open for repeated calls with the
+same settings, and call \code{\link[=conscape_julia_stop]{conscape_julia_stop()}} when finished.}
 }
 \value{
-A named list of class \code{"ConScapeRtools_design"} with elements:
+An object of class \code{"ConScapeRtools_design"}: a named list with these
+elements. The function also prints a short colored summary to the console.
 \itemize{
-\item \code{distance_scale} – calibrated exponential decay parameter (denominator of
-\code{exp(-dist / distance_scale)}) to pass to \code{\link[=run_conscape]{run_conscape()}}. Also
-accessible as \code{exp_d} for backwards compatibility.
-\item \code{exp_d} – same as \code{distance_scale}; retained for backwards compatibility.
-\item \code{tile_d} – suggested minimum interior tile width (map units) for
-\code{\link[=conscape_prep]{conscape_prep()}}.
-\item \code{tile_trim} – suggested minimum tile overlap width (map units) for
-\code{\link[=conscape_prep]{conscape_prep()}} and \code{\link[=mosaic_conscape]{mosaic_conscape()}}. Mean and merge reductions trim
-this overlap, while sum reductions retain it.
-\item \code{centersize} – equivalent center window size in cells for
-\code{backend = "conscape_dev"}.
-\item \code{buffer} – equivalent buffer width in cells for
-\code{backend = "conscape_dev"}.
-\item \code{theta} – the \code{theta} value used for calibration, to pass to
-\code{\link[=run_conscape]{run_conscape()}}.
-\item \code{landmark} – the landmark value used for tile and trim rounding.
-\item \code{trim_threshold} – the requested maximum proximity at the trim distance.
-\item \code{overlap_area_factor} – realized extended-area to retained-area ratio.
-\item \code{diagnostics} – a list describing requested trim, effective trim after
-landmark rounding, expected tile count, overlap area factor, and proximity
-at the effective trim.
+\item \code{distance_scale}: calibrated decay scale in expected-cost units. Pass it
+to \code{\link[=run_conscape]{run_conscape()}}.
+\item \code{exp_d}: the same value under its older name.
+\item \code{tile_d}: tile center width in map units, after rounding.
+\item \code{tile_trim}: buffer width in map units, after rounding.
+\item \code{centersize}, \code{buffer}: the same widths in cells.
+\item \code{theta}: the \code{theta} used for calibration.
+\item \code{landmark}: the landmark value used for rounding.
+\item \code{trim_threshold}: the requested proximity at the buffer edge.
+\item \code{overlap_area_factor}: the realized ratio of buffered tile area to center
+area.
+\item \code{window}: the matching \code{\link[=window_design]{window_design()}} object for \code{r_mov}.
+\item \code{diagnostics}: a list with the requested, cell-aligned, and effective
+trim (\code{requested_tile_trim}, \code{cell_aligned_tile_trim},
+\code{effective_tile_trim}); the requested and effective center width; the
+argument that set the width (\code{tile_width_source}); \code{expected_tile_count}
+for \code{r_mov}; \code{tile_cells} and \code{overlap_cells}; the proximity at the
+requested and effective trim; and the size of the calibration landscape.
 }
 
-The function also prints a short, colorized summary of these design
-parameters to the console.
+\strong{How to read the output.} Print the object for the key values. Check
+\code{diagnostics$proximity_at_effective_trim}: it should be at or below
+\code{trim_threshold}, and it is usually smaller because rounding widens the
+buffer. A realized \code{overlap_area_factor} well above the requested value
+means the buffer is wide relative to the center, so most computation is
+repeated; a larger \code{tile_width} lowers it at the cost of more memory per
+tile. \code{expected_tile_count} tells you how
+many tiles \code{\link[=conscape_prep]{conscape_prep()}} will plan before empty tiles are dropped.
 }
 \description{
-Uses the resolution and values of a movement affinity raster to derive a
-calibrated exponential decay parameter (\code{distance_scale}) and suggested tile
-width (\code{tile_d}) and overlap (\code{tile_trim}) for ConScape analyses, given a
-presumed maximum dispersal distance in ideal habitat. Internally, this builds
-a fully connected synthetic ideal-habitat landscape, runs ConScape's
-randomized shortest-path model from the center cell, and calibrates the decay
-so that proximity at \code{max_d} drops to \code{calibration_threshold}.
-}
-\details{
-The input \code{r_mov} must use linear coordinates so cell resolution and
-\code{max_d} have compatible distance units. Geographic longitude/latitude
-rasters are rejected. A missing CRS is accepted only under the user's
-assumption that the coordinates already have the intended linear units.
-Only the cell
-resolution and maximum values of \code{r_mov}, \code{r_source}, and \code{r_target}
-are used: the function constructs a fully connected synthetic landscape
-whose size is chosen so that the center cell can reach at least \code{max_d},
-fills the movement grid with its maximum value, and assigns source and target
-quality only to the center cell. This keeps the calibration landscape fully
-connected while avoiding an expensive all-targets cost matrix.
-
-A ConScape \code{Grid} and \code{GridRSP} object are then created, and expected
-costs are computed from the center cell to all others. The decay parameter
-\code{distance_scale} is calculated exactly as \code{-cost / log(calibration_threshold)}
-using the expected cost at the cell closest to \code{max_d}. It is not rounded
-or constrained to a fixed optimization interval.
-The synthetic calibration raster extends beyond \code{max_d} when needed so that
-the requested trim threshold can be evaluated directly on sampled cells.
-\code{distance_scale} remains in ConScape expected-cost units, while \code{tile_trim}
-is looked up as a map distance from the calibrated cost-to-proximity curve.
-The selected distance is beyond all sampled cells above \code{trim_threshold}.
-Calibration fails if no such distance is sampled. This finite, ideal-habitat
-calculation does not establish an error bound on a heterogeneous landscape;
-validate convergence by increasing the buffer on representative inputs.
-This value is then used to derive:
+\code{tile_design()} turns a biological question, "how far can this species
+move through ideal habitat?", into the numbers a tiled ConScape analysis
+needs:
 \itemize{
-\item \code{tile_trim} from \code{trim_threshold} in map units, so tile-edge influence is explicit,
-\item \code{tile_d} from \code{tile_width}, \code{max_tile_cells}, or \code{overlap_area_factor},
-\item diagnostics showing requested and effective trim, expected tile count,
-overlap area factor, and proximity at the final trim distance.
+\item \code{distance_scale}, which sets how fast proximity decays with movement
+cost, for \code{\link[=run_conscape]{run_conscape()}};
+\item \code{tile_trim}, a buffer wide enough that cells beyond it contribute little,
+for \code{\link[=conscape_prep]{conscape_prep()}}; and
+\item \code{tile_d}, a tile center width that balances buffer overhead against
+tile size, for \code{\link[=conscape_prep]{conscape_prep()}}.
 }
 
-Pass \code{tile_d} and \code{tile_trim} to \code{\link[=conscape_prep]{conscape_prep()}}, and \code{distance_scale}
-and \code{theta} to \code{\link[=run_conscape]{run_conscape()}}.
+It builds a small synthetic landscape of uniform ideal habitat, runs
+ConScape's randomized shortest-path model from its center cell, and
+chooses \code{distance_scale} so that proximity at \code{max_d} equals
+\code{calibration_threshold}.
+}
+\section{How the calibration works}{
+The calibration landscape is a square of cells, all set to the maximum
+affinity in \code{r_mov}, large enough that the center cell can reach \code{max_d}
+and the distance where proximity falls to \code{trim_threshold}. Only the
+center cell has source and target quality, which keeps the calculation
+small. ConScape computes the expected cost of moving from the center to
+every other cell, and \code{distance_scale} is solved exactly as
+\code{-cost / log(calibration_threshold)} at the cell closest to \code{max_d}. The
+value is not rounded or searched over a fixed interval.
 
-\code{r_mov} must be in a projected coordinate reference system.
+\code{distance_scale} is in expected-cost units, not map units. \code{tile_trim} is a
+map distance read from the resulting proximity curve, and calibration
+fails if no sampled distance meets \code{trim_threshold}. Because the landscape
+is uniform ideal habitat, the buffer it suggests is a starting point.
+Confirm on representative inputs that results stop changing as the buffer
+grows; see
+\code{vignette("v03-validation-performance", package = "ConScapeRtools")}.
+}
+
+\section{Assumptions}{
+\itemize{
+\item The calibration uses \code{cost_function = "minuslog"} and
+\code{connectivity_function = "expected_cost"}, the defaults of
+\code{\link[=run_conscape]{run_conscape()}}. The calibrated \code{distance_scale} does not carry over to
+other cost functions or distance measures, and
+\code{"survival_probability"} and \code{"power_mean_proximity"} ignore it.
+\item With \code{"minuslog"} costs, affinities above 1 give negative costs, so keep
+\code{r_mov} values at or below 1.
+\item Geographic (longitude and latitude) rasters are rejected. A raster with no
+coordinate reference system is accepted on the assumption that its
+coordinates already use the units of \code{max_d}.
+}
+}
+
+\section{From calibration to tiles}{
+The trim distance is rounded up to whole cells and then to a multiple of
+\code{landmark}. The center width comes from \code{tile_width}, \code{max_tile_cells}, or
+\code{overlap_area_factor}, in that order of priority, and is rounded the same
+way. Pass \code{tile_d}, \code{tile_trim}, and \code{landmark} to \code{\link[=conscape_prep]{conscape_prep()}}, and
+\code{distance_scale} and \code{theta} to \code{\link[=run_conscape]{run_conscape()}}.
+
 The function relies on helper routines adapted from the \code{ConScapeR}
-package (https://github.com/ConScape/ConScapeR) and uses Julia via
+package (\url{https://github.com/ConScape/ConScapeR}) and calls Julia through
 \code{JuliaConnectoR}.
 }
+
 \examples{
 \dontrun{
 library(ConScapeRtools)
@@ -166,7 +188,7 @@ habitat <- terra::rast(s)
 a <- system.file("extdata", "affinity.asc", package = "ConScapeRtools")
 affinity <- terra::rast(a)
 
-jl_home <- "/path/to/julia/bin"
+jl_home <- "/path/to/julia/bin" # Sys.BINDIR in Julia
 
 td <- tile_design(r_mov    = affinity,
                   r_target = habitat,
@@ -177,7 +199,9 @@ td <- tile_design(r_mov    = affinity,
                   overlap_area_factor = 2,
                   landmark = 5L)
 
-td$diagnostics
+td
+summary(td)
+td$diagnostics$proximity_at_effective_trim
 
 ## Pass results directly to conscape_prep() and run_conscape()
 # td$tile_d, td$tile_trim, td$landmark  --> conscape_prep()
@@ -185,7 +209,9 @@ td$diagnostics
 }
 }
 \seealso{
-\code{\link[=conscape_prep]{conscape_prep()}}, \code{\link[=run_conscape]{run_conscape()}}
+\code{\link[=window_design]{window_design()}} and \code{\link[=window_design_scenarios]{window_design_scenarios()}} for adjusting
+the center width, \code{\link[=conscape_prep]{conscape_prep()}} and \code{\link[=run_conscape]{run_conscape()}} for the next
+steps, and \code{vignette("v02-tile-design", package = "ConScapeRtools")}.
 }
 \author{
 Bill Peterman

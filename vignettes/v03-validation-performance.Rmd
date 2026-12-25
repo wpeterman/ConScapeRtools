@@ -1,0 +1,665 @@
+---
+title: "03. Validate tiled results and scale up"
+author: "Bill Peterman"
+output:
+  rmarkdown::html_vignette:
+    number_sections: true
+    toc: true
+vignette: >
+  %\VignetteIndexEntry{03. Validate tiled results and scale up}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+# Draw raster maps with 32 colors rather than terra's default 100. The maps
+# look the same, and their stored images are smaller.
+options(terra.pal = terra::map.pal("viridis", 32))
+library(ConScapeRtools)
+library(terra)
+
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment  = "#>",
+  fig.width  = 6.5,
+  fig.height = 4.25,
+  warning  = FALSE,
+  message  = FALSE
+)
+
+# The comparisons and benchmarks below were run with Julia and stored in the
+# package. This vignette reads those records; the code that produced them is
+# shown with eval = FALSE.
+validation_dir <- system.file("extdata", "validation", package = "ConScapeRtools")
+```
+
+# What this vignette covers
+
+A tiled result is an approximation of an untiled run. Before you trust a
+tiled map of a large landscape, check on a small piece of it that the tiles
+reproduce the untiled answer closely enough for your purpose. This vignette:
+
+* shows a recorded comparison of tiled and untiled runs on the example data;
+* explains how to repeat that comparison, and a buffer sweep, on your own
+  rasters;
+* describes how the solver uses memory and time; and
+* shows how to run large landscapes in parallel, recover from failures, and
+  reassemble tiles by hand.
+
+It assumes you have read
+`vignette("v02-tile-design", package = "ConScapeRtools")`.
+
+# What agreement means
+
+For connected habitat and betweenness, with the same target representation
+on both sides, a tiled run matches the untiled run to floating-point
+precision when every tile's buffered area covers the whole comparison
+landscape. With narrower buffers, some source and target pairs fall outside
+the tile that holds the target, and the result differs by the truncation
+error. Its size depends on the landscape, the habitat weights, and the
+movement parameters, so measure it rather than assume it.
+
+The two stable ways to build tiles use the same calculation and differ only
+in units:
+
+* **Map units**: `conscape_prep(tile_d = ..., tile_trim = ...)`, the values
+  returned by `tile_design()`.
+* **Cells**: `conscape_prep(centersize = ..., buffer = ...)`, the same
+  geometry counted in cells.
+
+Both use center targets by default and add the tile outputs together.
+
+# Identity validation
+
+## The recorded comparison
+
+The records come from the 40 by 40 cell top-left corner of the example
+landscape and the calibration used in the earlier vignettes: `theta = 0.1`,
+`distance_scale` of about 3.83, `landmark = 5`, and 20-cell tile centers.
+Each tiled workflow was compared with an untiled run of the same crop.
+
+| Workflow | Built with | Targets in each tile | Reassembly |
+|:--|:--|:--|:--|
+| `untiled` (reference) | `run_conscape()` on the rasters | All cells | None |
+| `classic_tiled` | `conscape_prep(tile_d, tile_trim)` | Center cells | Sum |
+| `center_buffer` | `conscape_prep(centersize, buffer)` | Center cells | Sum |
+| `full_legacy` | `conscape_prep(..., target_mode = "full")` | All buffered cells | Centers kept |
+
+The comparison was run twice: with the calibrated 5-cell buffer, and with a
+20-cell buffer, wide enough that every tile's buffered area covers the whole
+crop.
+
+## Results: agreement with the untiled run
+
+```{r current-validation}
+for (buffer in c(5, 20)) {
+  cat("\nBuffer:", buffer, "cells\n")
+  tab <- read.csv(file.path(validation_dir,
+                            paste0("agreement-buffer-", buffer, ".csv")))
+  print(tab, row.names = FALSE, digits = 4)
+}
+```
+
+**How to read the output:**
+
+* `n` is the number of cells compared. A comparison also requires that both
+  runs have values in exactly the same cells, so a run cannot pass by
+  leaving difficult cells empty.
+* `max_abs` is the largest absolute difference from the untiled run, and
+  `rmse` the root mean squared difference, both in the units of the layer.
+* `rel_max_abs` divides `max_abs` by the larger of 1 and the largest
+  absolute untiled value. `identical_fp` is `TRUE` when it is below 1e-6.
+* `cor` is the correlation between the two maps. It is not an accuracy check
+  on its own: a biased map can still correlate almost perfectly.
+
+With the 5-cell buffer, the two center-target workflows give identical
+numbers, as they should, and differ from the untiled run by up to about 2.6
+percent of the largest betweenness value. With the 20-cell buffer, every
+tiled workflow passes `identical_fp`. The remaining center-target
+differences, near `1e-7`, are rounding. Julia writes each tile to an ASCII
+grid at full precision, but `terra` reads ASCII grids as single-precision
+numbers, so each tile's partial total is rounded before the tiles are added.
+In full target mode every tile holds the complete value for its center
+cells, so the rounding matches the untiled run exactly. These comparisons use the same
+coarse-grained targets on both sides, so they test tiling, not coarse
+graining. Errors at intermediate buffers need not shrink steadily, so repeat
+the comparison whenever the landscape, `theta`, the habitat weights, or the
+tile geometry change.
+
+## Results: wall-clock timing
+
+```{r current-timings}
+for (buffer in c(5, 20)) {
+  cat("\nBuffer:", buffer, "cells\n")
+  print(read.csv(file.path(validation_dir,
+                           paste0("timing-buffer-", buffer, ".csv"))),
+        row.names = FALSE, digits = 3)
+}
+```
+
+**How to read the output:** each time covers Julia startup, file input and
+output, the numerical solves, and, for tiled runs, preparation and
+reassembly. `speedup_vs_untiled` above 1 means the workflow was faster than
+the untiled run. On a crop this small, startup and file handling dominate,
+so all four workflows take about 30 seconds. Do not extrapolate these ratios
+to large landscapes, where the untiled run may not fit in memory at all.
+
+## Repeat the comparison on your own data
+
+Use a crop small enough to run untiled, and the tile geometry you plan to
+use on the full landscape. Build the tiles both ways, run them, and compare
+each with an untiled run of the same crop.
+
+```{r crop-demo, eval = FALSE}
+habitat  <- rast(system.file("extdata", "suitability.asc", package = "ConScapeRtools"))
+affinity <- rast(system.file("extdata", "affinity.asc", package = "ConScapeRtools"))
+td <- readRDS(system.file("extdata", "validation", "calibration.rds",
+                          package = "ConScapeRtools"))
+jl_home <- "/path/to/julia/bin"
+
+# A 40 by 40 cell crop from the top-left corner
+demo_extent <- ext(xmin(habitat), xmin(habitat) + 40 * res(habitat)[1],
+                   ymax(habitat) - 40 * res(habitat)[2], ymax(habitat))
+habitat_demo  <- crop(habitat,  demo_extent, snap = "near")
+affinity_demo <- crop(affinity, demo_extent, snap = "near")
+```
+
+Build the tiles in map units and in cells. Keep each tile and run folder
+separate, because both functions clear their folders.
+
+```{r stable-prep, eval = FALSE}
+classic_prep <- conscape_prep(
+  tile_d    = td$tile_d,      # 5400 m
+  tile_trim = td$tile_trim,   # 1350 m
+  landmark  = td$landmark,    # 5
+  asc_dir   = file.path(tempdir(), "classic_tiles"),
+  r_target  = habitat_demo, r_src = habitat_demo, r_mov = affinity_demo,
+  clear_dir = TRUE, progress = FALSE
+)
+
+center_prep <- conscape_prep(
+  centersize   = td$centersize,   # 20 cells
+  buffer       = td$buffer,       # 5 cells
+  window_units = "cells",
+  landmark     = td$landmark,
+  asc_dir      = file.path(tempdir(), "center_tiles"),
+  r_target     = habitat_demo, r_src = habitat_demo, r_mov = affinity_demo,
+  clear_dir    = TRUE, progress = FALSE
+)
+```
+
+Run both tile sets and the untiled crop with the same parameters and the
+same `landmark`:
+
+```{r stable-run, eval = FALSE}
+run_args <- list(theta = td$theta, distance_scale = td$distance_scale,
+                 jl_home = jl_home, stop_julia = FALSE)
+
+classic_run <- do.call(run_conscape, c(list(
+  conscape_prep = classic_prep,
+  out_dir = file.path(tempdir(), "classic_run")), run_args))
+
+center_run <- do.call(run_conscape, c(list(
+  conscape_prep = center_prep,
+  out_dir = file.path(tempdir(), "center_run")), run_args))
+
+untiled <- do.call(run_conscape, c(list(
+  target_qualities = habitat_demo, source_qualities = habitat_demo,
+  affinities = affinity_demo, landmark = td$landmark,
+  out_dir = file.path(tempdir(), "untiled_run")), run_args))
+
+conscape_julia_stop()
+```
+
+Compare each layer with the untiled result:
+
+```{r compare, eval = FALSE}
+compare_layers <- function(tiled, reference) {
+  a <- values(tiled, mat = FALSE)
+  b <- values(reference, mat = FALSE)
+  keep <- is.finite(a) & is.finite(b)
+  d <- a[keep] - b[keep]
+  c(max_abs     = max(abs(d)),
+    rmse        = sqrt(mean(d^2)),
+    rel_max_abs = max(abs(d)) / max(1, max(abs(b[keep]))),
+    cor         = cor(a[keep], b[keep]))
+}
+
+rbind(
+  fcon = compare_layers(classic_run$fcon, untiled[["fcon"]]),
+  btwn = compare_layers(classic_run$btwn, untiled[["btwn"]])
+)
+plot(classic_run$fcon - untiled[["fcon"]], main = "Tiled minus untiled fcon")
+```
+
+**How to read the output:** look at `max_abs` and `rel_max_abs` for each
+layer, and map the difference to see where it occurs. Truncation error
+usually concentrates in a pattern tied to the tile grid. If the differences
+are larger than you can accept, widen the buffer.
+
+The script that produced the recorded tables is installed with the package.
+It runs all four workflows on the example crop:
+
+```{r validation-harness, eval = FALSE}
+Sys.setenv(CONSCAPERTOOLS_JL_HOME = jl_home)
+source(system.file("examples", "validate_workflows.R", package = "ConScapeRtools"))
+validation <- validate_workflows(theta = td$theta,
+                                 distance_scale = td$distance_scale,
+                                 centersize = td$centersize,
+                                 buffer = td$buffer,
+                                 landmark = td$landmark)
+validation$summary
+```
+
+## A buffer sweep
+
+A buffer sweep checks whether results have stopped changing as the buffer
+grows. Hold the center fixed, rerun with wider buffers, and compare each run
+with the untiled reference.
+
+```{r buffer-sweep, eval = FALSE}
+sweep <- lapply(c(5, 10, 20), function(b) {
+  prep_b <- conscape_prep(
+    centersize = td$centersize, buffer = b, landmark = td$landmark,
+    asc_dir = file.path(tempdir(), paste0("sweep_tiles_", b)),
+    r_target = habitat_demo, r_src = habitat_demo, r_mov = affinity_demo,
+    clear_dir = TRUE, progress = FALSE)
+  run_b <- run_conscape(
+    conscape_prep = prep_b,
+    out_dir = file.path(tempdir(), paste0("sweep_run_", b)),
+    theta = td$theta, distance_scale = td$distance_scale,
+    jl_home = jl_home)
+  c(buffer = prep_b$buffer,
+    compare_layers(run_b$fcon, untiled[["fcon"]]))
+})
+do.call(rbind, sweep)
+```
+
+**How to read the output:** use the `buffer` column, which reports the
+width actually built after landmark rounding. Choose the narrowest buffer
+whose error you can accept, and remember that a wider buffer increases the
+work in every tile.
+
+# Memory and run time
+
+## How the solver uses memory
+
+For the default metrics, the Julia solver factors each tile's sparse graph
+once and then processes the targets in blocks of at most 128. Each block
+adds to the same sums over the full tile graph, so blocking changes neither
+the area analyzed nor the weights, although the order of addition can change
+the last floating-point digits. The solver reuses three dense work arrays
+across blocks. For example, a graph with 10,000 nodes and 2,000 targets
+needs about 160 MB for one full matrix of nodes by targets, while three
+blocks of 128 columns need about 31 MB together. Neither figure includes the
+graph, the sparse factors, or Julia's own memory.
+
+| Requested calculation | Execution path |
+|:--|:--|
+| Connected habitat or k-weighted betweenness with expected cost, free energy distance, survival probability, or power mean proximity | Target blocks, also when combined with quality-weighted betweenness |
+| Quality-weighted betweenness alone | Target blocks without a distance transformation |
+| Least-cost connected habitat alone | Direct calculation on ConScape's grid |
+| Other least-cost combinations, criticality, or sensitivity | Full matrices can be required |
+
+## Julia benchmarks
+
+The recorded benchmarks compare three ways of computing connected habitat
+and betweenness on synthetic grids. `separate` calls the two ConScape
+metrics one after the other, `shared` reuses their proximity matrix, and
+`streamed` processes targets in blocks. These records describe the first
+blocked version, before the work arrays were reused, so rerun the benchmark
+scripts for the installed version before you choose a worker count.
+
+```{r current-kernel-benchmarks}
+bench <- read.csv(file.path(validation_dir, "julia-benchmarks.csv"))
+print(bench, row.names = FALSE, digits = 4)
+```
+
+**How to read the output:**
+
+* `side` is the width of the square test grid in cells, and `targets` the
+  number of targets. The 50- and 80-cell grids use every cell as a target;
+  the 120-cell grid keeps 256 random targets on 14,400 nodes. All grids use
+  seed 2718, uneven affinities, and unequal source and target qualities.
+* `blas` is the number of linear algebra threads and `block` the number of
+  targets per block.
+* `seconds_median` is the median of three warmed calculations.
+* `allocated_mb_median` counts all memory Julia allocated during a
+  calculation, not the memory in use at one time.
+* `peak_working_set_mb` is the highest memory use of the Julia process,
+  sampled every 100 ms, including package loading and setup. It excludes R
+  and any extra worker processes.
+
+On the 80-cell grid, blocking cut the median time from about 30 to 8
+seconds and peak memory from about 2.5 GB to 1 GB. On the sparse 120-cell
+case, `shared` was slightly faster than `streamed` even though `streamed`
+used less memory. Larger blocks did not help: a block of 256 targets was
+slower than blocks of 16 to 128. These are measurements on one Windows
+computer with Julia 1.12.6 and ConScape 0.3.0, not guarantees for other
+configurations.
+
+## Screening values versus real memory use
+
+The memory figures from `window_design_scenarios()` count one dense matrix
+of buffered cells by targets. Real runs also hold the sparse graph, its
+factorization, the work arrays, and Julia itself, and every parallel worker
+holds its own copy. Time and watch the memory of one representative tile
+before you raise the number of workers.
+
+Tile preparation crops each tile directly from the input rasters, and
+reassembly combines tiles in batches through temporary double-precision
+files, so R does not open every tile at once. The cost is extra disk input
+and output.
+
+## Reproducing the records
+
+The scripts that produced the records are installed with the package. Run
+them from a source checkout with Julia available, and write their output
+outside the tile and run folders.
+
+```{r reproduce-validation, eval = FALSE}
+Sys.setenv(CONSCAPERTOOLS_JL_HOME = "/path/to/julia/bin")
+# From a shell, in a source checkout:
+# Rscript inst/examples/refresh_validation.R NEW_RESULTS_DIRECTORY
+# julia --startup-file=no inst/examples/benchmark_julia.jl . 80 1 streamed 1 3 128
+# On Windows, inst/examples/benchmark_julia_windows.ps1 runs the full
+# benchmark comparison and records the process peak working set.
+```
+
+`refresh_validation.R` regenerates the calibration, agreement, timing, and
+environment records. `benchmark_memory.R` measures the memory that R
+allocates during preparation and reassembly.
+
+# Scale up
+
+## Parallel options
+
+`run_conscape()` can process tiles in parallel in three ways:
+
+| Setting | How tiles run | Notes |
+|:--|:--|:--|
+| `parallel = TRUE` | Julia threads in one process | Thread count is fixed when Julia starts |
+| `parallel = TRUE, distributed = TRUE` | Separate Julia processes | Each worker solves one tile at a time |
+| `parallel = TRUE, parallel_R = TRUE` | Separate R sessions, each with its own Julia | Sets a `future` multisession plan for the run, then restores yours |
+
+```{r parallel, eval = FALSE}
+cs <- run_conscape(
+  conscape_prep  = prep,
+  out_dir        = "conscape_run",
+  theta          = td$theta,
+  distance_scale = td$distance_scale,
+  jl_home        = jl_home,
+  parallel       = TRUE,
+  workers        = 4,     # number of threads or processes
+  blas_threads   = 1L     # linear algebra threads per worker
+)
+```
+
+Keep `blas_threads = 1L` when several tiles run at once, so the workers do
+not compete for the same cores. Every worker holds its own graph and solver
+memory, so total memory grows with `workers`.
+
+## Reuse one Julia session
+
+Starting Julia and compiling ConScape can take longer than a small run. To
+reuse one session across several runs, start it once and pass
+`stop_julia = FALSE`:
+
+```{r reuse-julia, eval = FALSE}
+conscape_julia_start(jl_home)
+run_a <- run_conscape(conscape_prep = prep, out_dir = "run_a",
+                      theta = td$theta, distance_scale = td$distance_scale,
+                      jl_home = jl_home, stop_julia = FALSE)
+run_b <- run_conscape(conscape_prep = prep, out_dir = "run_b",
+                      theta = 0.5, distance_scale = td$distance_scale,
+                      jl_home = jl_home, stop_julia = FALSE)
+conscape_julia_stop()
+```
+
+The thread count is fixed when Julia starts, and `run_conscape()` warns
+when a reused session has a different number of threads than `workers`.
+Restart Julia after you change `workers` for a threaded run, after any error
+that may have left the session
+in an unknown state, and before switching to a different Julia path. With
+the default `stop_julia = TRUE`, `run_conscape()` stops any running Julia
+session before it starts, including one started outside ConScapeRtools.
+
+## When a tile fails
+
+How a failed tile is handled depends on the execution mode:
+
+* Serial and R-parallel runs stop with an R error at the first failed tile.
+* Julia-threaded and distributed runs record the failure in
+  `conscape_batch_diagnostics.csv` in the run folder and continue with the
+  other tiles.
+
+In every mode, missing or failed tiles stop automatic reassembly, because a
+sum with missing tiles would understate connectivity. With `mosaic = FALSE`
+you get a warning instead; read `cs$diagnostics$output_validation` and
+`cs$diagnostics$batch` before you use any output.
+
+## Reassemble tiles yourself
+
+Run with `mosaic = FALSE` to keep the tile outputs, then reassemble each
+layer with the method that `run_conscape()` recorded for it:
+
+```{r manual-mosaic, eval = FALSE}
+cs_tiles <- run_conscape(conscape_prep = prep, out_dir = "conscape_run",
+                         theta = td$theta, distance_scale = td$distance_scale,
+                         jl_home = jl_home, mosaic = FALSE)
+
+mask <- rast(file.path(prep$asc_dir, "mask", "mask.asc"))
+fcon <- mosaic_conscape(
+  out_dir   = cs_tiles$outdirs$fcon,
+  mask      = mask,
+  tile_trim = prep$tile_trim,
+  method    = cs_tiles$diagnostics$mosaic_method[["fcon"]],  # "sum"
+  crs       = crs(habitat)
+)
+```
+
+The prep mask holds 0 outside habitat, so this map is 0 there. Set the
+zeros to `NA` first (`mask[mask == 0] <- NA`) to match the maps that
+`run_conscape()` returns, or leave out the mask to report every cell.
+
+## Save the results
+
+Reassembled rasters live in temporary files for the current R session.
+Write the layers you need with `terra::writeRaster()` to a folder outside
+the tile and run folders.
+
+# Decision tree
+
+1. **Does the landscape fit in one ConScape graph on your computer?** Run it
+   untiled by passing the rasters directly to `run_conscape()`.
+2. **Otherwise, tile it.** Use `conscape_prep()` with map-unit or cell-unit
+   widths; the calculation is the same.
+3. **Do you need sensitivity or criticality maps?** Build a separate prep
+   with `target_mode = "full"` and, for sensitivity, `landmark = 1L`. See
+   `vignette("v04-sensitivity", package = "ConScapeRtools")`.
+4. **Do you need restartable batch jobs?** That feature belonged to the
+   development backend, which is disabled in this release. Use the standard
+   workflow.
+
+| Question | Workflow |
+|:--|:--|
+| Fits in one graph? | Untiled `run_conscape(target_qualities = ..., ...)` |
+| Too large for one graph? | `conscape_prep(tile_d, tile_trim)` + `run_conscape()` |
+| Prefer cell units? | `conscape_prep(centersize, buffer, window_units = "cells")` |
+| Need tiled sensitivity or criticality? | `conscape_prep(..., target_mode = "full")` |
+| Need restartable batch jobs? | Not available in this release |
+
+# Troubleshooting
+
+**Validation fails `identical_fp` but `rel_max_abs` is small and `cor` is
+near 1.** This is expected with a calibrated buffer: the difference is
+truncation error. To confirm that the calculation itself is right, rerun
+with a buffer wide enough to cover the whole crop, which should give
+`identical_fp = TRUE`.
+
+**Validation shows large errors or low correlation.** In rough order of
+frequency:
+
+1. The buffer omits influential paths or targets. Widen it and run a buffer
+   sweep.
+2. `landmark` differs between the tiled and untiled runs. Use the same value
+   on both sides, or `landmark = 1L` for strict comparisons.
+3. The habitat mask in `asc_dir/mask/mask.asc` does not match the missing
+   cells of the input. Map it with `plot(rast(file.path(prep$asc_dir,
+   "mask", "mask.asc")))`.
+4. `target_threshold > 0` removed low-quality targets in the tiled run but
+   not in the untiled run. Use `target_threshold = 0` for comparisons.
+
+**`mosaic_conscape(method = "sum")` returns `NA` everywhere.** The sum
+treats missing tile values as 0 and then applies the mask, so an all-`NA`
+result means the mask has no retained cells or does not overlap the tiles.
+Check the mask and the tile extents.
+
+**Tiled betweenness looks too low.** A narrow buffer can omit paths in
+either target mode. Widen the buffer and compare with an untiled run that
+uses the same weights and `landmark`.
+
+**A run stops with "largest-component pruning would discard ...
+positive-quality cells".** ConScape keeps only the largest connected part of
+each graph, and `run_conscape()` stops rather than silently drop habitat. In
+an untiled run, the habitat really is split into separate pieces. In a tiled
+run, habitat that connects to the rest of the landscape only through cells
+outside a tile's buffer looks disconnected inside that tile. Widen the
+buffer, or analyze truly separate habitat areas on their own.
+
+**A criticality run seems stuck at 0 percent.** Criticality repeats the
+whole calculation once per habitat cell, so the first tile can take many
+minutes. Test it on a small crop first, and make sure the design really
+splits the landscape into several tiles.
+
+**`UndefVarError: conscape not defined` after an interrupted run.**
+Interrupting Julia in the middle of a tile can leave the `JuliaConnectoR`
+session broken. Call `conscape_julia_stop()`, or restart R, before you try
+again.
+
+**Julia hangs at startup on Windows.** Run long Julia jobs from the R GUI,
+RStudio, or `Rscript` in PowerShell or the Command Prompt rather than from Git
+Bash, and put the R code in a script file instead of passing it with
+`Rscript -e`.
+
+# Experimental: development backend
+
+ConScape's development branch offers `WindowedProblem` and `BatchProblem`
+objects for windowed and restartable batch processing.
+`run_conscape(backend = "conscape_dev")` was added to try them, and
+`conscape_dev_backend_setup()` prepares a separate Julia project for that
+purpose. The backend is disabled in this release.
+
+> **Known issue (audited commit).** Before the backend was disabled,
+> `validate_workflows(include_dev = TRUE)` against ConScape.jl commit
+> `9aa05cc0b0c22b9d815d3051925010a2344eada0` from the `alg_efficiency`
+> branch produced this error for the windowed mode:
+>
+> ```
+> MethodError: no method matching write(::String, ::Missing;
+>   ext::String, force::Bool)
+>   ... at inst/extdata/conscape_dev_windowed.jl:187
+> ```
+>
+> On that commit, `ConScape.solve(windowed_problem, rast; mosaic_return =
+> true)` returns `Missing` instead of a `Rasters.RasterStack` in the tested
+> configuration, so the bridge's writer receives no raster. The batch mode
+> fails later with `"No completed ConScape dev batch output directories
+> found."` for the same reason.
+>
+> The fix lies upstream. `run_conscape(backend = "conscape_dev")` stops
+> with an informative error before Julia starts, before any dependency is
+> installed, and before any output is deleted. The arguments and bridge code
+> are kept for a future repair, but no results are claimed for this backend.
+> Enabling it again requires a pinned working upstream revision, numerical
+> agreement tests, and checks on every supported platform.
+>
+> **The standard workflow is unaffected.** Use
+> `conscape_prep(centersize = ..., buffer = ...)` followed by
+> `run_conscape(backend = "classic")` for center-buffer processing.
+
+The calls below document the retained interface. They stop at the
+disabled-backend check, and `conscape_dev_backend_setup()` remains an
+installation tool for upstream investigation only.
+
+```{r dev-attempt, eval = FALSE}
+dev_project <- conscape_dev_backend_setup(
+  jl_home = jl_home,
+  rev     = "9aa05cc0b0c22b9d815d3051925010a2344eada0"
+)
+
+dev_windowed <- run_conscape(
+  target_qualities = habitat_demo,
+  source_qualities = habitat_demo,
+  affinities       = affinity_demo,
+  out_dir          = file.path(tempdir(), "conscape_dev_windowed"),
+  jl_home          = jl_home,
+  backend          = "conscape_dev",
+  dev_mode         = "windowed",
+  centersize       = td$centersize,
+  buffer           = td$buffer,
+  dev_project      = dev_project,
+  landmark         = td$landmark,
+  theta            = td$theta,
+  distance_scale   = td$distance_scale
+)
+```
+
+# Quick reference
+
+```{r quick-reference, eval = FALSE}
+# 1. Validate on a crop that runs untiled
+prep_crop <- conscape_prep(tile_d = td$tile_d, tile_trim = td$tile_trim,
+                           landmark = td$landmark, asc_dir = "crop_tiles",
+                           r_target = habitat_demo, r_src = habitat_demo,
+                           r_mov = affinity_demo, clear_dir = TRUE)
+tiled   <- run_conscape(conscape_prep = prep_crop, out_dir = "crop_run",
+                        theta = td$theta, distance_scale = td$distance_scale,
+                        jl_home = jl_home)
+untiled <- run_conscape(target_qualities = habitat_demo,
+                        source_qualities = habitat_demo,
+                        affinities = affinity_demo, landmark = td$landmark,
+                        out_dir = "crop_untiled", theta = td$theta,
+                        distance_scale = td$distance_scale, jl_home = jl_home)
+plot(tiled$fcon - untiled[["fcon"]])
+
+# 2. Scale up in parallel on the full landscape
+cs <- run_conscape(conscape_prep = prep, out_dir = "full_run",
+                   theta = td$theta, distance_scale = td$distance_scale,
+                   jl_home = jl_home, parallel = TRUE, workers = 4,
+                   blas_threads = 1L)
+
+# 3. Or keep the tiles and reassemble them yourself
+cs_tiles <- run_conscape(conscape_prep = prep, out_dir = "full_run_tiles",
+                         theta = td$theta, distance_scale = td$distance_scale,
+                         jl_home = jl_home, mosaic = FALSE)
+fcon <- mosaic_conscape(cs_tiles$outdirs$fcon, tile_trim = prep$tile_trim,
+                        method = cs_tiles$diagnostics$mosaic_method[["fcon"]])
+```
+
+## Summary of key functions
+
+| Function | Purpose |
+|:---------|:--------|
+| `run_conscape()` | Run tiles serially or in parallel; `mosaic = FALSE` keeps the tile outputs |
+| `mosaic_conscape()` | Reassemble one layer's tiles with a chosen method and mask |
+| `conscape_julia_start()`, `conscape_julia_stop()` | Reuse one Julia session across runs |
+| `window_design_scenarios()` | Screen center widths by memory before a large run |
+| `conscape_efficiency_assessment()` | Compare the work in prepared tile sets |
+
+# Where to go next
+
+| If you want to | Read |
+|:---------------|:-----|
+| Run the basic workflow from start to finish | `vignette("v01-getting-started", package = "ConScapeRtools")` |
+| Choose tile widths, `theta`, and `distance_scale` | `vignette("v02-tile-design", package = "ConScapeRtools")` |
+| Map sensitivity and criticality | `vignette("v04-sensitivity", package = "ConScapeRtools")` |
+| Look up a term used in these vignettes | `?"ConScapeRtools-glossary"` |
+
+# Attribution
+
+The optimized Julia helpers adapt numerical routines from ConScape.jl under
+the GPL-2 license. Source versions, modifications, and the retained MIT
+notice are listed in the installed `COPYRIGHTS` file:
+`system.file("COPYRIGHTS", package = "ConScapeRtools")`. ConScape.jl source
+and documentation are at <https://github.com/ConScape/ConScape.jl>.

@@ -2,7 +2,7 @@
 % Please edit documentation in R/window_design.R
 \name{window_design}
 \alias{window_design}
-\title{Translate tile design into WindowedProblem and BatchProblem parameters}
+\title{Convert a tile design between map units and cells}
 \usage{
 window_design(
   r,
@@ -16,128 +16,162 @@ window_design(
 )
 }
 \arguments{
-\item{r}{\code{SpatRaster} used to determine cell size, raster dimensions, and
-approximate job counts. This should be the analysis raster or a raster
-with the same resolution and extent.}
+\item{r}{\code{SpatRaster} that sets the cell size and raster dimensions. Use the
+analysis raster or another raster on the same grid.}
 
-\item{design}{Optional object returned by \code{\link[=tile_design]{tile_design()}}. If supplied,
-\code{tile_d}, \code{tile_trim}, \code{landmark}, \code{theta}, and \code{distance_scale} are read
-from this object unless explicitly overridden.}
+\item{design}{Optional object returned by \code{\link[=tile_design]{tile_design()}}. When supplied,
+\code{tile_d}, \code{tile_trim}, and \code{landmark} are read from it unless you also
+pass those arguments. Its \code{theta} and \code{distance_scale} are copied into the
+result unchanged.}
 
-\item{tile_d}{Interior tile or center-window width in map units. Optional
-when \code{design} is supplied or when \code{centersize} and \code{buffer} are supplied.}
+\item{tile_d}{Tile center width in map units. Not needed when \code{design}, or
+\code{centersize} and \code{buffer}, are supplied.}
 
-\item{tile_trim}{Buffer or trim distance in map units. Optional when
-\code{design} is supplied or when \code{centersize} and \code{buffer} are supplied.}
+\item{tile_trim}{Buffer width in map units. Not needed when \code{design}, or
+\code{centersize} and \code{buffer}, are supplied.}
 
-\item{landmark}{Integer coarse-graining window size used for landmark
-alignment. If \code{NULL}, the value is taken from \code{design} when available,
-otherwise \code{10L}.}
+\item{landmark}{Positive integer giving the coarse-graining window width in
+cells. Map-unit widths are rounded up to multiples of this value, as in
+\code{\link[=conscape_prep]{conscape_prep()}}. Default \code{NULL} uses \code{design$landmark} when available
+and \code{10L} otherwise.}
 
-\item{centersize}{Optional center window size. If supplied, \code{buffer} must
-also be supplied. By default this is interpreted in cells.}
+\item{centersize, buffer}{Optional center and buffer widths given directly,
+in cells unless \code{window_units = "map"}. Supply both or neither. They are
+rounded up to whole cells but not to multiples of \code{landmark};
+\code{\link[=conscape_prep]{conscape_prep()}} rounds them further. Check
+\code{diagnostics$landmark_aligned} before passing them on.}
 
-\item{buffer}{Optional buffer width around each center window. If supplied,
-\code{centersize} must also be supplied. By default this is interpreted in
-cells.}
-
-\item{window_units}{Units for explicitly supplied \code{centersize} and \code{buffer}:
-\code{"cells"} or \code{"map"}.}
+\item{window_units}{Units for \code{centersize} and \code{buffer}: \code{"cells"}
+(default) or \code{"map"} (map units).}
 }
 \value{
-A named list of class \code{"ConScapeRtools_window_design"} with:
+An object of class \code{"ConScapeRtools_window_design"}: a named list with
+these elements.
 \itemize{
-\item \code{centersize} and \code{buffer} in cells for \code{\link[=conscape_prep]{conscape_prep()}}.
-\item \code{tile_d} and \code{tile_trim} in map units for \code{\link[=conscape_prep]{conscape_prep()}}.
-\item \code{centersize_map} and \code{buffer_map}: the same geometry in map units.
-\item \code{landmark}: the integer coarse-graining interval.
-\item \code{theta} and \code{distance_scale}: values copied from \code{design}, or \code{NA}.
-\item \code{run_args}: cell-unit arguments retained for the disabled dev backend.
-\item \code{prep_args}, a small list suitable for \code{\link[=conscape_prep]{conscape_prep()}} center-buffer
-preparation.
-\item \code{classic_prep_args}: equivalent map-unit preparation arguments.
-\item \code{diagnostics}: raster \code{nrow}, \code{ncol}, \code{resolution}; development-window
-starting cells \code{starts_x}, \code{starts_y} and their \code{expected_windows} count;
-\code{center_cells}, \code{source_window_cells}, \code{total_window_width_cells},
-\code{overlap_area_factor}, \code{workload_proxy}, and \code{landmark_aligned}.
-The retained development-window counts exclude outer buffers, unlike
-externally padded classic tiles. Use \code{\link[=window_design_scenarios]{window_design_scenarios()}} for
-classic tile counts and full-matrix storage proxies.
+\item \code{centersize}, \code{buffer}: center and buffer widths in cells.
+\item \code{tile_d}, \code{tile_trim}: the same widths in map units. With
+\code{window_units = "map"}, these are the values you supplied; otherwise they
+equal \code{centersize} and \code{buffer} times the cell size.
+\item \code{centersize_map}, \code{buffer_map}: \code{centersize} and \code{buffer} times the cell
+size.
+\item \code{landmark}: the coarse-graining window width in cells.
+\item \code{theta}, \code{distance_scale}: copied from \code{design}, or \code{NA}.
+\item \code{prep_args}: a list of \code{centersize}, \code{buffer}, \code{window_units = "cells"},
+\code{target_mode = "center"}, and \code{landmark}, ready to pass to
+\code{\link[=conscape_prep]{conscape_prep()}} with \code{\link[=do.call]{do.call()}}.
+\item \code{classic_prep_args}: the same request as \code{tile_d}, \code{tile_trim}, and
+\code{landmark}.
+\item \code{run_args}: \code{centersize} and \code{buffer} for the disabled development
+backend.
+\item \code{diagnostics}: a list with the raster \code{nrow}, \code{ncol}, and \code{resolution};
+the development-layout window starts \code{starts_x} and \code{starts_y} and their
+count \code{expected_windows}; \code{center_cells} (\code{centersize^2});
+\code{source_window_cells} (cells in a buffered tile);
+\code{total_window_width_cells} (\code{centersize + 2 * buffer});
+\code{overlap_area_factor}; \code{workload_proxy}; and \code{landmark_aligned}, which is
+\code{TRUE} when both widths are multiples of \code{landmark}.
 }
+
+\strong{How to read the output.} Printing the object shows the center and
+buffer in cells and map units, the buffered tile size, the window count,
+and the area factor. \code{summary()} returns the same values as a data frame
+with a short description of each. Look first at \code{overlap_area_factor}, then
+confirm that \code{landmark_aligned} is \code{TRUE}.
 }
 \description{
-Converts a map-unit ConScapeRtools tile design into the cell-unit
-\code{centersize} and \code{buffer} parameters used by the experimental
-\code{backend = "conscape_dev"} workflows. Use \code{\link[=tile_design]{tile_design()}} first when the
-goal is to choose biologically meaningful distances from a species'
-dispersal ability. Use \code{window_design()} after that to make the same design
-usable by ConScape development \code{WindowedProblem} and \code{BatchProblem} objects.
+\code{window_design()} expresses one tile geometry in two forms: \code{tile_d} and
+\code{tile_trim} in map units, and \code{centersize} and \code{buffer} in cells. It also
+reports how much larger each buffered tile is than its center, which is
+the main driver of computing cost. Use it after \code{\link[=tile_design]{tile_design()}} to get
+arguments for \code{\link[=conscape_prep]{conscape_prep()}}, or on its own to see how a given center
+and buffer would divide a raster.
 }
-\details{
-ConScape development windows separate two ideas that are combined in the
-classic tiled workflow:
+\section{Centers and buffers}{
 \itemize{
-\item \code{centersize} is the retained target window. These are the cells whose
-outputs are intended to be kept from a given window.
-\item \code{buffer} is the contextual margin around the center. Source qualities,
-target qualities, and affinities in this margin are used in the
-calculation so the center cells see nearby landscape context.
+\item \code{centersize} is the width of a tile center. Under the default
+\code{target_mode = "center"} in \code{\link[=conscape_prep]{conscape_prep()}}, only center cells act as
+targets, and tile centers do not overlap.
+\item \code{buffer} is the width of the margin around the center. Source qualities
+and affinities in the buffer take part in the calculation, so movement
+toward the center is not cut off at the center edge. Buffer outputs from
+neighboring tiles are added together when the tiles are reassembled.
 }
 
-The total source/context window has width \code{centersize + 2 * buffer} cells.
-For randomized shortest-path connectivity, a useful first-order workload
-proxy is:
+A buffered tile is \code{centersize + 2 * buffer} cells wide.
+}
 
-\code{source_window_cells * center_cells * expected_windows}.
-
-This is not an exact runtime formula, but it tracks the key scaling pressure:
-more source cells and more target cells make each window more expensive, and
-smaller center windows increase the number of windows.
-
-When \code{design} or map-unit \code{tile_d} and \code{tile_trim} are supplied,
-\code{window_design()} calls the same internal landmark-alignment logic used by
-\code{\link[=conscape_prep]{conscape_prep()}}. This makes the returned \code{centersize} and \code{buffer}
-consistent with the classic tiled workflow:
+\section{Rounding}{
+When you supply \code{design}, or \code{tile_d} and \code{tile_trim}, \code{window_design()}
+applies the same landmark rounding as \code{\link[=conscape_prep]{conscape_prep()}}, so the result
+matches the tiles that \code{\link[=conscape_prep]{conscape_prep()}} will build:
 \itemize{
-\item \code{centersize = tile_cells}
-\item \code{buffer = overlap_cells}
-\item \verb{tile_d = centersize * cell size}
-\item \verb{tile_trim = buffer * cell size}
+\item \code{centersize} is the rounded center width in cells;
+\item \code{buffer} is the rounded buffer width in cells;
+\item \code{tile_d} equals \code{centersize} times the cell size; and
+\item \code{tile_trim} equals \code{buffer} times the cell size.
 }
 
-Practical guidance:
+When you supply \code{centersize} and \code{buffer} directly, they are only rounded up
+to whole cells. If either is not a multiple of \code{landmark},
+\code{diagnostics$landmark_aligned} is \code{FALSE} and \code{\link[=conscape_prep]{conscape_prep()}} will build
+wider tiles than the diagnostics describe.
+}
+
+\section{Workload diagnostics}{
+\code{overlap_area_factor} is the area of a buffered tile divided by the area of
+its center, \code{(centersize + 2 * buffer)^2 / centersize^2}. A value of 4
+means each tile solves a problem four times larger than the area whose
+targets it covers. \code{workload_proxy} multiplies the cells in a buffered tile,
+the cells in its center, and the number of windows. It ranks designs by
+relative cost. It does not predict run time.
+
+\code{expected_windows}, and therefore \code{workload_proxy}, count windows in the
+layout used by the development backend, where the outer buffer lies inside
+the raster: window starts run from cell 1 to \code{n - 2 * buffer} in steps of
+\code{centersize}. \code{\link[=conscape_prep]{conscape_prep()}} pads the raster edge instead and creates
+\code{ceiling(n / centersize)} tiles along each side, so it can create more
+tiles than \code{expected_windows} reports. Use \code{\link[=window_design_scenarios]{window_design_scenarios()}} or
+\code{\link[=conscape_efficiency_assessment]{conscape_efficiency_assessment()}} for tile counts from the standard
+workflow.
+}
+
+\section{Practical guidance}{
 \itemize{
-\item Choose \code{buffer} from biology first. In practice this means using
-\code{\link[=tile_design]{tile_design()}} with a defensible \code{max_d} and \code{trim_threshold}.
-\item Choose \code{centersize} from compute constraints second. Larger centers
-reduce repeated overlap work but increase per-window memory and solve
-size. Smaller centers are safer for memory but repeat more buffered
-context.
-\item Inspect \code{overlap_area_factor}. Values near 2 to 4 are often reasonable
-starting points. Very large values mean the buffer dominates the center,
-so most compute is repeated context.
-\item Pass \code{prep_args} to \code{\link[=conscape_prep]{conscape_prep()}} and use the classic backend.
-The experimental dev backend is disabled because its audited upstream
-revision fails. \code{run_args} is retained for future upstream repair, not
-as a working alternative to the classic workflow.
+\item Choose \code{buffer} from biology first, by running \code{\link[=tile_design]{tile_design()}} with a
+defensible \code{max_d} and \code{trim_threshold}.
+\item Choose \code{centersize} from computing limits second. Larger centers repeat
+less buffer work but need more memory per tile. Smaller centers fit in
+less memory but repeat more buffer.
+\item Inspect \code{overlap_area_factor}. Values near 2 to 4 are reasonable starting
+points. Much larger values mean the buffer dominates the center, so most
+of the computation is repeated.
+\item Pass \code{prep_args} to \code{\link[=conscape_prep]{conscape_prep()}}. The experimental development
+backend is disabled in this release, and \code{run_args} is kept only for
+future upstream repair.
 }
 }
+
 \examples{
 library(ConScapeRtools)
 r <- terra::rast(system.file("extdata", "suitability.asc",
                             package = "ConScapeRtools"))
 
+# 5400 m centers and 2700 m buffers on a 270 m grid.
 wd <- window_design(
   r = r,
   tile_d = 5400,
   tile_trim = 2700,
   landmark = 10L
 )
+wd
+summary(wd)
 
-wd$run_args
-wd$diagnostics
+# Arguments for conscape_prep().
+wd$prep_args
 
 }
 \seealso{
-\code{\link[=tile_design]{tile_design()}}, \code{\link[=conscape_prep]{conscape_prep()}}, \code{\link[=run_conscape]{run_conscape()}}
+\code{\link[=tile_design]{tile_design()}} for choosing distances, \code{\link[=conscape_prep]{conscape_prep()}} for
+building the tiles, \code{\link[=window_design_scenarios]{window_design_scenarios()}} for comparing center
+sizes, and \code{vignette("v02-tile-design", package = "ConScapeRtools")}.
 }

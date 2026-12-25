@@ -19,21 +19,86 @@ conscape_format_value <- function(x) {
   paste(utils::capture.output(utils::str(x, give.attr = FALSE)), collapse = " ")
 }
 
-#' S3 display methods for ConScapeRtools objects
+#' Print, summarize, and plot ConScapeRtools objects
 #'
 #' @description
-#' Print and summarize the main object types returned by ConScapeRtools:
-#' design objects from [tile_design()], prep objects from [conscape_prep()],
-#' window design objects from [window_design()], result objects from
-#' [run_conscape()], and sensitivity specifications from [conscape_sensitivity()].
+#' The main ConScapeRtools functions return classed lists, so typing an
+#' object's name prints a short report instead of the full list. `summary()`
+#' returns the key values as a data frame you can inspect or save, and
+#' `plot()` draws a quick visual check.
+#'
+#' | Object class | Created by | `summary()` | `plot()` |
+#' |---|---|---|---|
+#' | `ConScapeRtools_design` | [tile_design()] | yes | bar chart |
+#' | `ConScapeRtools_window_design` | [window_design()] | yes | none |
+#' | `ConScapeRtools_prep` | [conscape_prep()] | yes | tile outlines |
+#' | `ConScapeResults` | [run_conscape()] | yes | [plot.ConScapeResults()] |
+#' | `ConScapeSensitivitySpec` | [conscape_sensitivity()] | yes | none |
+#'
+#' Every class also has a `print()` method, and so does the result of
+#' [window_design_scenarios()].
 #'
 #' @param x Object to print or plot.
 #' @param object Object to summarize.
-#' @param ... Additional arguments passed to methods.
+#' @param ... Further arguments. `plot()` methods pass them to the underlying
+#'   plotting function ([graphics::barplot()] or [terra::plot()]), and the
+#'   summary `print()` methods pass them to [print.data.frame()].
+#'
+#' @details
+#' # What each method shows
+#'
+#' * **Tile design.** `print()` lists `distance_scale`, `theta`, `tile_d`,
+#'   `tile_trim`, the equivalent `centersize` and `buffer` in cells,
+#'   `landmark`, the expected number of tiles, and the overlap area factor.
+#'   `summary()` returns those values plus `trim_threshold` and the expected
+#'   proximity at the effective trim distance. `plot()` draws a bar chart of
+#'   `distance_scale` (cost units) beside `tile_d` and `tile_trim` (map
+#'   units).
+#' * **Window design.** `print()` and `summary()` report the center and buffer
+#'   in cells and map units, the buffered tile size, the window count, the
+#'   overlap area factor, and the workload proxy. The window count follows the
+#'   development-backend layout; see [window_design()].
+#' * **Prepared tiles.** `print()` reports the number of tiles, `landmark`,
+#'   the effective `tile_trim`, the habitat threshold, and the tile folder.
+#'   `summary()` adds the number of skipped tiles and the folders for the
+#'   target, source, and movement tiles. `plot()` draws the tile center
+#'   outlines labeled with their tile IDs.
+#' * **Results.** `print()` lists the reassembled raster layers and the
+#'   output folders. `summary()` gives the dimensions and value range of each
+#'   raster layer.
+#' * **Sensitivity specification.** `print()` lists the perturbed input
+#'   (`wrt`), the derivative method, the landscape summary, the `unitless`
+#'   setting, and whether `landmark = 1` is required. `summary()` lists every
+#'   field.
 #'
 #' @return
-#' Print and plot methods return their input invisibly. Summary methods return
-#' a compact data frame or list describing the object.
+#' `print()` and `plot()` methods return `x` invisibly. They are called for
+#' their printed or plotted output.
+#'
+#' `summary()` methods return a data frame with an extra class, so it prints
+#' with a header line:
+#'
+#' * tile and window designs: columns `parameter`, `value` (numeric), and
+#'   `description`, one row per design quantity;
+#' * prepared tiles and sensitivity specifications: columns `field` and
+#'   `value`, where `value` is character because the rows mix numbers and
+#'   paths;
+#' * results: one row per raster layer, with columns `layer`, `nrow`, `ncol`,
+#'   `nlyr`, `min`, and `max`. The data frame has zero rows when no layers
+#'   were reassembled.
+#'
+#' @seealso [plot.ConScapeResults()] for mapping output layers.
+#'
+#' @examples
+#' r <- terra::rast(system.file("extdata", "suitability.asc",
+#'                             package = "ConScapeRtools"))
+#' wd <- window_design(r, tile_d = 5400, tile_trim = 1350, landmark = 5L)
+#' wd
+#' summary(wd)
+#'
+#' spec <- conscape_sensitivity("Q")
+#' spec
+#' summary(spec)
 #'
 #' @name conscape_s3_methods
 NULL
@@ -132,7 +197,7 @@ print.ConScapeRtools_window_design <- function(x, ...) {
       " x ",
       conscape_format_value(x$diagnostics$total_window_width_cells),
       " cells\n", sep = "")
-  cat("  expected windows: ", conscape_format_value(x$diagnostics$expected_windows), "\n", sep = "")
+  cat("  dev windows:      ", conscape_format_value(x$diagnostics$expected_windows), "\n", sep = "")
   cat("  area factor:      ",
       conscape_format_value(round(x$diagnostics$overlap_area_factor, 3)),
       "\n", sep = "")
@@ -174,9 +239,9 @@ summary.ConScapeRtools_window_design <- function(object, ...) {
       "Equivalent buffer width in map units",
       "Cells in the full source/context window",
       "Cells retained as center targets",
-      "Approximate number of windows over r",
+      "Windows in the development-backend layout (see ?window_design)",
       "Context window area divided by center area",
-      "Approximate source cells times target cells times windows"
+      "Source window cells times center cells times windows"
     ),
     stringsAsFactors = FALSE
   )

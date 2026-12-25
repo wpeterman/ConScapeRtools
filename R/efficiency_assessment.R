@@ -1,48 +1,78 @@
-#' Assess ConScape prep workload
+#' Compare the workload of prepared tile sets
 #'
 #' @description
-#' Summarize tile-level workload proxies from one or more objects created by
-#' [conscape_prep()]. This is useful for comparing tile designs before
-#' launching a costly Julia run.
+#' `conscape_efficiency_assessment()` counts the cells that ConScape will
+#' work on in one or more tile sets from [conscape_prep()], and reports how
+#' much each set reduces that work relative to a reference. Use it to compare
+#' designs, or target modes, before starting a long Julia run.
 #'
-#' @param ... One or more `"ConScapeRtools_prep"` objects. Named arguments are
-#'   used as scenario labels. Unnamed inputs receive labels such as `"prep_1"`
-#'   and `"prep_2"` in the order supplied.
-#' @param reference Integer or character identifying the reference scenario for
-#'   reduction columns. Defaults to the first supplied prep object.
+#' @param ... One or more `"ConScapeRtools_prep"` objects. Argument names
+#'   become scenario labels; unnamed objects are labeled `"prep_1"`,
+#'   `"prep_2"`, and so on, in the order supplied.
+#' @param reference Position (integer) or label (character) of the scenario
+#'   that the reduction columns compare against. Default `1L`, the first prep
+#'   object.
 #'
 #' @details
-#' ConScape randomized shortest path calculations scale strongly with the
-#' number of usable source graph cells and target quality cells in each tile.
-#' The dominant cost per tile is solving `Z = (I - W) \ I_target` where the
-#' number of columns of `Z` equals the number of positive target cells. Two
-#' workload proxies are reported:
+#' The cost of a randomized shortest-path solve grows with the number of
+#' cells in the movement graph and the number of target cells. In each tile,
+#' the main cost is solving `Z = (I - W) \ I_target`, where `Z` has one
+#' column per positive target cell. The function sums cell counts from each
+#' prep object's `tile_diagnostics`, using written tiles only, and reports
+#' two workload proxies:
 #'
-#' * `estimated_source_target_cells` summarizes the work the ConScape backend
-#'   approximates before coarse graining. It is not a measured runtime or
-#'   peak-memory estimate. For `target_mode = "center"` (the new
-#'   default), each tile's backend target raster is restricted to its center
-#'   cells, so this column uses `n_positive_move * n_positive_output_target`.
-#'   For `target_mode = "full"` (the legacy mode), the full buffered target
-#'   raster is solved, so this column uses `n_positive_move * n_positive_target`.
-#' * `estimated_output_source_target_cells` always uses
-#'   `n_positive_move * n_positive_output_target`. It reflects the work that
-#'   *would* be required if center-target windowing were used, regardless of
-#'   the actual target mode of the prep.
+#' * `estimated_source_target_cells` is the sum over tiles of positive
+#'   movement cells times the targets ConScape actually solves for: the
+#'   center targets under `target_mode = "center"`, or all buffered targets
+#'   under `target_mode = "full"`.
+#' * `estimated_output_source_target_cells` is the sum over tiles of positive
+#'   movement cells times positive output targets. Output targets are the
+#'   center cells under `"center"` and all buffered targets under `"full"`, so
+#'   the two proxies are equal for full-mode preps.
 #'
-#' Likewise, `positive_target_cells` reports the count of positive cells in the
-#' buffered tile's target raster (pre-restriction), and
-#' `positive_output_target_cells` reports the count of positive target cells
-#' that are written to disk and consumed by the backend. For
-#' `target_mode = "center"`, the two differ; for `target_mode = "full"`, they
-#' are equal.
+#' Both proxies count cells before coarse graining. They rank designs by
+#' relative work and do not predict run time or peak memory.
+#'
+#' Similarly, `positive_target_cells` counts positive cells in the buffered
+#' target tiles, and `positive_output_target_cells` counts the positive target
+#' cells written to disk for ConScape. They differ under `"center"` and are
+#' equal under `"full"`.
 #'
 #' @return
-#' A data frame with one row per prep object. Reduction columns are proportions
-#' relative to `reference`, so `0.25` means a 25 percent reduction.
+#' A data frame of class `c("ConScapeEfficiencyAssessment", "data.frame")`
+#' with one row per prep object and these columns:
+#'
+#' * `scenario`, `target_mode`, `n_tiles`, `landmark`, `tile_trim`,
+#'   `centersize`, `buffer`: the label and geometry of each prep object.
+#' * `tile_cells_total`: cells in all buffered tiles, including `NA` padding.
+#' * `positive_target_cells`, `positive_output_target_cells`,
+#'   `positive_source_cells`, `positive_movement_cells`: positive cells
+#'   summed over tiles.
+#' * `finite_target_cells`, `finite_output_target_cells`,
+#'   `finite_source_cells`, `finite_movement_cells`: non-missing cells summed
+#'   over tiles.
+#' * `max_tile_positive_target_cells`, `max_tile_positive_output_target_cells`,
+#'   `max_tile_positive_movement_cells`: the largest count in any one tile,
+#'   which drives memory per tile.
+#' * `estimated_source_target_cells`, `estimated_output_source_target_cells`:
+#'   the workload proxies described in Details.
+#' * `target_cell_reduction`, `output_target_cell_reduction`,
+#'   `source_target_work_reduction`, `output_source_target_work_reduction`:
+#'   one minus the ratio to the reference scenario. A value of `0.25` means 25
+#'   percent less than the reference, and a negative value means more. The
+#'   reference row is always 0, and a column is `NA` when the reference value
+#'   is 0.
+#'
+#' **How to read the output.** Look first at `source_target_work_reduction`,
+#' which compares the work each design asks ConScape to do. Then check
+#' `max_tile_positive_movement_cells` and
+#' `max_tile_positive_output_target_cells`, because the largest tile sets
+#' the memory each worker needs. Overlapping buffers count their cells once
+#' per tile, so totals can exceed the number of cells in the raster.
 #'
 #' @export
 #' @examples
+#' # Two tiny tile sets that differ only in buffer width.
 #' r <- terra::rast(nrows = 4, ncols = 4, xmin = 0, xmax = 4,
 #'                  ymin = 0, ymax = 4)
 #' terra::values(r) <- 1
@@ -58,29 +88,31 @@
 #'   r_target = r, r_mov = r, r_src = r,
 #'   clear_dir = TRUE, landmark = 1L, progress = FALSE
 #' )
-#' conscape_efficiency_assessment(classic = prep_a, centered = prep_b)
+#' conscape_efficiency_assessment(no_buffer = prep_a, buffer_1 = prep_b)
 #'
-#' \dontrun{
-#' classic <- conscape_prep(
-#'   tile_d = 5000,
-#'   tile_trim = 1000,
-#'   r_target = habitat,
-#'   r_mov = affinity,
-#'   r_src = habitat,
-#'   clear_dir = TRUE
+#' \donttest{
+#' # Full versus center targets on the example landscape.
+#' habitat <- terra::rast(system.file("extdata", "suitability.asc",
+#'                                    package = "ConScapeRtools"))
+#' affinity <- terra::rast(system.file("extdata", "affinity.asc",
+#'                                     package = "ConScapeRtools"))
+#' full <- conscape_prep(
+#'   tile_d = 10800, tile_trim = 2700,
+#'   asc_dir = tempfile("prep-full-"),
+#'   r_target = habitat, r_mov = affinity, r_src = habitat,
+#'   landmark = 10L, target_mode = "full", progress = FALSE
 #' )
-#'
-#' centered <- conscape_prep(
-#'   centersize = 100,
-#'   buffer = 20,
-#'   r_target = habitat,
-#'   r_mov = affinity,
-#'   r_src = habitat,
-#'   clear_dir = TRUE
+#' center <- conscape_prep(
+#'   tile_d = 10800, tile_trim = 2700,
+#'   asc_dir = tempfile("prep-center-"),
+#'   r_target = habitat, r_mov = affinity, r_src = habitat,
+#'   landmark = 10L, target_mode = "center", progress = FALSE
 #' )
-#'
-#' conscape_efficiency_assessment(classic = classic, centered = centered)
+#' conscape_efficiency_assessment(full = full, center = center)
 #' }
+#'
+#' @seealso [conscape_prep()], [window_design_scenarios()], and
+#'   `vignette("v02-tile-design", package = "ConScapeRtools")`.
 conscape_efficiency_assessment <- function(..., reference = 1L) {
   preps <- list(...)
   if (length(preps) == 0L) {

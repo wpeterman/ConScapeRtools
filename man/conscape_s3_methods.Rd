@@ -20,7 +20,7 @@
 \alias{summary.ConScapeSensitivitySpec}
 \alias{print.summary_ConScapeSensitivitySpec}
 \alias{print.ConScapeRtools_scenarios}
-\title{S3 display methods for ConScapeRtools objects}
+\title{Print, summarize, and plot ConScapeRtools objects}
 \usage{
 \method{print}{ConScapeRtools_design}(x, ...)
 
@@ -61,17 +61,86 @@
 \arguments{
 \item{x}{Object to print or plot.}
 
-\item{...}{Additional arguments passed to methods.}
+\item{...}{Further arguments. \code{plot()} methods pass them to the underlying
+plotting function (\code{\link[graphics:barplot]{graphics::barplot()}} or \code{\link[terra:plot]{terra::plot()}}), and the
+summary \code{print()} methods pass them to \code{\link[=print.data.frame]{print.data.frame()}}.}
 
 \item{object}{Object to summarize.}
 }
 \value{
-Print and plot methods return their input invisibly. Summary methods return
-a compact data frame or list describing the object.
+\code{print()} and \code{plot()} methods return \code{x} invisibly. They are called for
+their printed or plotted output.
+
+\code{summary()} methods return a data frame with an extra class, so it prints
+with a header line:
+\itemize{
+\item tile and window designs: columns \code{parameter}, \code{value} (numeric), and
+\code{description}, one row per design quantity;
+\item prepared tiles and sensitivity specifications: columns \code{field} and
+\code{value}, where \code{value} is character because the rows mix numbers and
+paths;
+\item results: one row per raster layer, with columns \code{layer}, \code{nrow}, \code{ncol},
+\code{nlyr}, \code{min}, and \code{max}. The data frame has zero rows when no layers
+were reassembled.
+}
 }
 \description{
-Print and summarize the main object types returned by ConScapeRtools:
-design objects from \code{\link[=tile_design]{tile_design()}}, prep objects from \code{\link[=conscape_prep]{conscape_prep()}},
-window design objects from \code{\link[=window_design]{window_design()}}, result objects from
-\code{\link[=run_conscape]{run_conscape()}}, and sensitivity specifications from \code{\link[=conscape_sensitivity]{conscape_sensitivity()}}.
+The main ConScapeRtools functions return classed lists, so typing an
+object's name prints a short report instead of the full list. \code{summary()}
+returns the key values as a data frame you can inspect or save, and
+\code{plot()} draws a quick visual check.\tabular{llll}{
+   Object class \tab Created by \tab \code{summary()} \tab \code{plot()} \cr
+   \code{ConScapeRtools_design} \tab \code{\link[=tile_design]{tile_design()}} \tab yes \tab bar chart \cr
+   \code{ConScapeRtools_window_design} \tab \code{\link[=window_design]{window_design()}} \tab yes \tab none \cr
+   \code{ConScapeRtools_prep} \tab \code{\link[=conscape_prep]{conscape_prep()}} \tab yes \tab tile outlines \cr
+   \code{ConScapeResults} \tab \code{\link[=run_conscape]{run_conscape()}} \tab yes \tab \code{\link[=plot.ConScapeResults]{plot.ConScapeResults()}} \cr
+   \code{ConScapeSensitivitySpec} \tab \code{\link[=conscape_sensitivity]{conscape_sensitivity()}} \tab yes \tab none \cr
+}
+
+
+Every class also has a \code{print()} method, and so does the result of
+\code{\link[=window_design_scenarios]{window_design_scenarios()}}.
+}
+\section{What each method shows}{
+\itemize{
+\item \strong{Tile design.} \code{print()} lists \code{distance_scale}, \code{theta}, \code{tile_d},
+\code{tile_trim}, the equivalent \code{centersize} and \code{buffer} in cells,
+\code{landmark}, the expected number of tiles, and the overlap area factor.
+\code{summary()} returns those values plus \code{trim_threshold} and the expected
+proximity at the effective trim distance. \code{plot()} draws a bar chart of
+\code{distance_scale} (cost units) beside \code{tile_d} and \code{tile_trim} (map
+units).
+\item \strong{Window design.} \code{print()} and \code{summary()} report the center and buffer
+in cells and map units, the buffered tile size, the window count, the
+overlap area factor, and the workload proxy. The window count follows the
+development-backend layout; see \code{\link[=window_design]{window_design()}}.
+\item \strong{Prepared tiles.} \code{print()} reports the number of tiles, \code{landmark},
+the effective \code{tile_trim}, the habitat threshold, and the tile folder.
+\code{summary()} adds the number of skipped tiles and the folders for the
+target, source, and movement tiles. \code{plot()} draws the tile center
+outlines labeled with their tile IDs.
+\item \strong{Results.} \code{print()} lists the reassembled raster layers and the
+output folders. \code{summary()} gives the dimensions and value range of each
+raster layer.
+\item \strong{Sensitivity specification.} \code{print()} lists the perturbed input
+(\code{wrt}), the derivative method, the landscape summary, the \code{unitless}
+setting, and whether \code{landmark = 1} is required. \code{summary()} lists every
+field.
+}
+}
+
+\examples{
+r <- terra::rast(system.file("extdata", "suitability.asc",
+                            package = "ConScapeRtools"))
+wd <- window_design(r, tile_d = 5400, tile_trim = 1350, landmark = 5L)
+wd
+summary(wd)
+
+spec <- conscape_sensitivity("Q")
+spec
+summary(spec)
+
+}
+\seealso{
+\code{\link[=plot.ConScapeResults]{plot.ConScapeResults()}} for mapping output layers.
 }

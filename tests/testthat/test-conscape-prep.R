@@ -234,3 +234,27 @@ test_that("conscape_prep restores the GDAL PAM setting", {
     "CUSTOM_TEST_VALUE"
   )
 })
+
+test_that("conscape_prep cell widths survive conversion at awkward resolutions", {
+  res <- 463.312716528
+  r <- terra::rast(nrows = 60, ncols = 60, xmin = 0, xmax = 60 * res,
+                   ymin = 0, ymax = 60 * res, vals = 1)
+
+  prep <- conscape_prep(
+    centersize = 20,
+    buffer = 10,
+    window_units = "cells",
+    landmark = 10L,
+    asc_dir = file.path(tempdir(), "prep-awkward-resolution"),
+    r_target = r,
+    r_src = r,
+    r_mov = r,
+    clear_dir = TRUE,
+    progress = FALSE
+  )
+
+  expect_equal(prep$centersize, 20)
+  expect_equal(prep$buffer, 10)
+  expect_equal(prep$tile_trim, 10 * res)
+  expect_length(prep$tile_num, 9L)
+})

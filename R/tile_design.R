@@ -1,119 +1,146 @@
 #' Design tiling and decay parameters for ConScape
 #'
 #' @description
-#' Uses the resolution and values of a movement affinity raster to derive a
-#' calibrated exponential decay parameter (`distance_scale`) and suggested tile
-#' width (`tile_d`) and overlap (`tile_trim`) for ConScape analyses, given a
-#' presumed maximum dispersal distance in ideal habitat. Internally, this builds
-#' a fully connected synthetic ideal-habitat landscape, runs ConScape's
-#' randomized shortest-path model from the center cell, and calibrates the decay
-#' so that proximity at `max_d` drops to `calibration_threshold`.
+#' `tile_design()` turns a biological question, "how far can this species
+#' move through ideal habitat?", into the numbers a tiled ConScape analysis
+#' needs:
 #'
-#' @param r_mov `SpatRaster` representing movement affinities/permeability.
-#'   Use a projected coordinate reference system with linear units matching
-#'   `max_d`. Values should be higher where movement is easier.
-#' @param r_source Optional `SpatRaster` representing source quality
-#'   (default `NULL`). If only `r_target` is provided, it is used for both
-#'   source and target.
-#' @param r_target Optional `SpatRaster` representing target quality
-#'   (default `NULL`). If only `r_source` is provided, it is used for both
-#'   source and target.
-#' @param max_d Presumed maximum movement distance through ideal habitat,
-#'   in the same map units as the raster CRS (typically meters). Used to
-#'   calibrate the exponential distance–decay parameter.
-#' @param theta Parameter controlling path randomness in the randomized
-#'   shortest–path model (`GridRSP`). As `theta` approaches 0, movement
-#'   becomes increasingly random; large values approach deterministic
-#'   least–cost paths. Default is `0.1`.
-#' @param jl_home Path to the `bin` directory where the Julia executable
-#'   resides. This is passed to `JuliaConnectoR` and used to initialize
-#'   the ConScape / ConScapeR environment.
-#' @param calibration_threshold Proximity target used to calibrate
-#'   `distance_scale` at `max_d`. Default is `0.025`.
-#' @param trim_threshold Maximum sampled proximity at or beyond the suggested
-#'   buffer distance on the calibration landscape. Not a bound on total
-#'   raster error. Smaller values create larger tile overlaps.
-#'   Default is `0.01`.
-#' @param tile_width Optional target interior tile width in map units. Use this
-#'   when memory or runtime constraints require a specific tile size. If `NULL`,
-#'   `max_tile_cells` or `overlap_area_factor` determines the tile width.
-#' @param max_tile_cells Optional approximate maximum number of interior cells
-#'   per tile. Used only when `tile_width` is `NULL`.
-#' @param overlap_area_factor Desired ratio of extended tile area to retained
-#'   interior tile area when `tile_width` and `max_tile_cells` are both `NULL`.
-#'   The default `2` chooses the smallest interior tile width that keeps the
-#'   per-tile computational area near twice the retained area before landmark
-#'   rounding.
-#' @param landmark Integer coarse-graining window size used to round tile width
-#'   and trim to the same landmark-aligned grid used by [conscape_prep()].
-#' @param stop_julia Logical. If `TRUE` (default), close the Julia session when
-#'   `tile_design()` exits. Set to `FALSE` to keep Julia open for faster
-#'   repeated calls with the same Julia path and process settings. Use
-#'   [conscape_julia_stop()] when finished.
+#' * `distance_scale`, which sets how fast proximity decays with movement
+#'   cost, for [run_conscape()];
+#' * `tile_trim`, a buffer wide enough that cells beyond it contribute little,
+#'   for [conscape_prep()]; and
+#' * `tile_d`, a tile center width that balances buffer overhead against
+#'   tile size, for [conscape_prep()].
+#'
+#' It builds a small synthetic landscape of uniform ideal habitat, runs
+#' ConScape's randomized shortest-path model from its center cell, and
+#' chooses `distance_scale` so that proximity at `max_d` equals
+#' `calibration_threshold`.
+#'
+#' @param r_mov Single-layer `SpatRaster` of affinities (higher values mean
+#'   easier movement) with square cells. Use a projected coordinate reference
+#'   system whose linear units match `max_d`. Only the cell size and the
+#'   maximum value are used.
+#' @param r_source,r_target Single-layer `SpatRaster` objects of source and
+#'   target quality. Supply at least one; when only one is supplied, it is
+#'   used for both. Only their maximum values are used, to give the center
+#'   cell of the calibration landscape positive quality.
+#' @param max_d Maximum movement distance through ideal habitat, in the map
+#'   units of `r_mov` (usually meters). This is the distance at which
+#'   proximity falls to `calibration_threshold`. Take it from dispersal data
+#'   or the literature for the species.
+#' @param theta Positive number controlling how random the movement paths
+#'   are. Values near 0 give nearly random walks; large values approach
+#'   least-cost paths. Default `0.1`. Pass the same value to [run_conscape()],
+#'   because `distance_scale` is calibrated for this `theta`.
+#' @param jl_home Path to the `bin` folder that holds the Julia executable.
+#'   Run `Sys.BINDIR` in Julia to print it.
+#' @param calibration_threshold Proximity at `max_d`, between 0 and 1. Default
+#'   `0.025` means that a cell `max_d` away through ideal habitat carries
+#'   0.025 times the weight of a cell reached at zero cost. Smaller values make
+#'   proximity decay faster.
+#' @param trim_threshold Proximity at the buffer edge, between 0 and 1.
+#'   `tile_trim` is set to the smallest sampled distance beyond which every
+#'   cell's proximity is at or below this value. Smaller values give wider
+#'   buffers. Default `0.01`. This bounds proximity on the calibration
+#'   landscape only, not the error on a real landscape.
+#' @param tile_width Optional tile center width in map units. Use it when
+#'   memory or run time requires a specific tile size. Default `NULL` lets
+#'   `max_tile_cells` or `overlap_area_factor` set the width.
+#' @param max_tile_cells Optional number of center cells per tile, used when
+#'   `tile_width` is `NULL`. The center is made `ceiling(sqrt(max_tile_cells))`
+#'   cells wide and then rounded up to a multiple of `landmark`, so the actual
+#'   number of center cells is at least this value. Supply `tile_width` or
+#'   `max_tile_cells`, not both.
+#' @param overlap_area_factor Desired ratio of buffered tile area to center
+#'   area, used when `tile_width` and `max_tile_cells` are both `NULL`. Must be
+#'   greater than 1. Default `2`, which picks the center width at which a
+#'   buffered tile covers about twice the area of its center. Rounding the
+#'   width up makes the realized factor slightly smaller.
+#' @param landmark Positive integer giving the coarse-graining window width in
+#'   cells. `tile_d` and `tile_trim` are rounded up to multiples of it, exactly
+#'   as in [conscape_prep()]. Default `10L`. Pass the same value to
+#'   [conscape_prep()].
+#' @param stop_julia Logical. If `TRUE` (default), close Julia when the
+#'   function exits. Set `FALSE` to keep Julia open for repeated calls with the
+#'   same settings, and call [conscape_julia_stop()] when finished.
 #'
 #' @details
-#' The input `r_mov` must use linear coordinates so cell resolution and
-#' `max_d` have compatible distance units. Geographic longitude/latitude
-#' rasters are rejected. A missing CRS is accepted only under the user's
-#' assumption that the coordinates already have the intended linear units.
-#' Only the cell
-#' resolution and maximum values of `r_mov`, `r_source`, and `r_target`
-#' are used: the function constructs a fully connected synthetic landscape
-#' whose size is chosen so that the center cell can reach at least `max_d`,
-#' fills the movement grid with its maximum value, and assigns source and target
-#' quality only to the center cell. This keeps the calibration landscape fully
-#' connected while avoiding an expensive all-targets cost matrix.
+#' # How the calibration works
 #'
-#' A ConScape `Grid` and `GridRSP` object are then created, and expected
-#' costs are computed from the center cell to all others. The decay parameter
-#' `distance_scale` is calculated exactly as `-cost / log(calibration_threshold)`
-#' using the expected cost at the cell closest to `max_d`. It is not rounded
-#' or constrained to a fixed optimization interval.
-#' The synthetic calibration raster extends beyond `max_d` when needed so that
-#' the requested trim threshold can be evaluated directly on sampled cells.
-#' `distance_scale` remains in ConScape expected-cost units, while `tile_trim`
-#' is looked up as a map distance from the calibrated cost-to-proximity curve.
-#' The selected distance is beyond all sampled cells above `trim_threshold`.
-#' Calibration fails if no such distance is sampled. This finite, ideal-habitat
-#' calculation does not establish an error bound on a heterogeneous landscape;
-#' validate convergence by increasing the buffer on representative inputs.
-#' This value is then used to derive:
+#' The calibration landscape is a square of cells, all set to the maximum
+#' affinity in `r_mov`, large enough that the center cell can reach `max_d`
+#' and the distance where proximity falls to `trim_threshold`. Only the
+#' center cell has source and target quality, which keeps the calculation
+#' small. ConScape computes the expected cost of moving from the center to
+#' every other cell, and `distance_scale` is solved exactly as
+#' `-cost / log(calibration_threshold)` at the cell closest to `max_d`. The
+#' value is not rounded or searched over a fixed interval.
 #'
-#' * `tile_trim` from `trim_threshold` in map units, so tile-edge influence is explicit,
-#' * `tile_d` from `tile_width`, `max_tile_cells`, or `overlap_area_factor`,
-#' * diagnostics showing requested and effective trim, expected tile count,
-#'   overlap area factor, and proximity at the final trim distance.
+#' `distance_scale` is in expected-cost units, not map units. `tile_trim` is a
+#' map distance read from the resulting proximity curve, and calibration
+#' fails if no sampled distance meets `trim_threshold`. Because the landscape
+#' is uniform ideal habitat, the buffer it suggests is a starting point.
+#' Confirm on representative inputs that results stop changing as the buffer
+#' grows; see
+#' `vignette("v03-validation-performance", package = "ConScapeRtools")`.
 #'
-#' Pass `tile_d` and `tile_trim` to [conscape_prep()], and `distance_scale`
-#' and `theta` to [run_conscape()].
+#' # Assumptions
+#'
+#' * The calibration uses `cost_function = "minuslog"` and
+#'   `connectivity_function = "expected_cost"`, the defaults of
+#'   [run_conscape()]. The calibrated `distance_scale` does not carry over to
+#'   other cost functions or distance measures, and
+#'   `"survival_probability"` and `"power_mean_proximity"` ignore it.
+#' * With `"minuslog"` costs, affinities above 1 give negative costs, so keep
+#'   `r_mov` values at or below 1.
+#' * Geographic (longitude and latitude) rasters are rejected. A raster with no
+#'   coordinate reference system is accepted on the assumption that its
+#'   coordinates already use the units of `max_d`.
+#'
+#' # From calibration to tiles
+#'
+#' The trim distance is rounded up to whole cells and then to a multiple of
+#' `landmark`. The center width comes from `tile_width`, `max_tile_cells`, or
+#' `overlap_area_factor`, in that order of priority, and is rounded the same
+#' way. Pass `tile_d`, `tile_trim`, and `landmark` to [conscape_prep()], and
+#' `distance_scale` and `theta` to [run_conscape()].
+#'
+#' The function relies on helper routines adapted from the `ConScapeR`
+#' package (<https://github.com/ConScape/ConScapeR>) and calls Julia through
+#' `JuliaConnectoR`.
 #'
 #' @return
-#' A named list of class `"ConScapeRtools_design"` with elements:
+#' An object of class `"ConScapeRtools_design"`: a named list with these
+#' elements. The function also prints a short colored summary to the console.
 #'
-#' * `distance_scale` – calibrated exponential decay parameter (denominator of
-#'   `exp(-dist / distance_scale)`) to pass to [run_conscape()]. Also
-#'   accessible as `exp_d` for backwards compatibility.
-#' * `exp_d` – same as `distance_scale`; retained for backwards compatibility.
-#' * `tile_d` – suggested minimum interior tile width (map units) for
-#'   [conscape_prep()].
-#' * `tile_trim` – suggested minimum tile overlap width (map units) for
-#'   [conscape_prep()] and [mosaic_conscape()]. Mean and merge reductions trim
-#'   this overlap, while sum reductions retain it.
-#' * `centersize` – equivalent center window size in cells for
-#'   `backend = "conscape_dev"`.
-#' * `buffer` – equivalent buffer width in cells for
-#'   `backend = "conscape_dev"`.
-#' * `theta` – the `theta` value used for calibration, to pass to
-#'   [run_conscape()].
-#' * `landmark` – the landmark value used for tile and trim rounding.
-#' * `trim_threshold` – the requested maximum proximity at the trim distance.
-#' * `overlap_area_factor` – realized extended-area to retained-area ratio.
-#' * `diagnostics` – a list describing requested trim, effective trim after
-#'   landmark rounding, expected tile count, overlap area factor, and proximity
-#'   at the effective trim.
+#' * `distance_scale`: calibrated decay scale in expected-cost units. Pass it
+#'   to [run_conscape()].
+#' * `exp_d`: the same value under its older name.
+#' * `tile_d`: tile center width in map units, after rounding.
+#' * `tile_trim`: buffer width in map units, after rounding.
+#' * `centersize`, `buffer`: the same widths in cells.
+#' * `theta`: the `theta` used for calibration.
+#' * `landmark`: the landmark value used for rounding.
+#' * `trim_threshold`: the requested proximity at the buffer edge.
+#' * `overlap_area_factor`: the realized ratio of buffered tile area to center
+#'   area.
+#' * `window`: the matching [window_design()] object for `r_mov`.
+#' * `diagnostics`: a list with the requested, cell-aligned, and effective
+#'   trim (`requested_tile_trim`, `cell_aligned_tile_trim`,
+#'   `effective_tile_trim`); the requested and effective center width; the
+#'   argument that set the width (`tile_width_source`); `expected_tile_count`
+#'   for `r_mov`; `tile_cells` and `overlap_cells`; the proximity at the
+#'   requested and effective trim; and the size of the calibration landscape.
 #'
-#' The function also prints a short, colorized summary of these design
-#' parameters to the console.
+#' **How to read the output.** Print the object for the key values. Check
+#' `diagnostics$proximity_at_effective_trim`: it should be at or below
+#' `trim_threshold`, and it is usually smaller because rounding widens the
+#' buffer. A realized `overlap_area_factor` well above the requested value
+#' means the buffer is wide relative to the center, so most computation is
+#' repeated; a larger `tile_width` lowers it at the cost of more memory per
+#' tile. `expected_tile_count` tells you how
+#' many tiles [conscape_prep()] will plan before empty tiles are dropped.
 #'
 #' @export
 #' @examples
@@ -127,7 +154,7 @@
 #' a <- system.file("extdata", "affinity.asc", package = "ConScapeRtools")
 #' affinity <- terra::rast(a)
 #'
-#' jl_home <- "/path/to/julia/bin"
+#' jl_home <- "/path/to/julia/bin" # Sys.BINDIR in Julia
 #'
 #' td <- tile_design(r_mov    = affinity,
 #'                   r_target = habitat,
@@ -138,19 +165,18 @@
 #'                   overlap_area_factor = 2,
 #'                   landmark = 5L)
 #'
-#' td$diagnostics
+#' td
+#' summary(td)
+#' td$diagnostics$proximity_at_effective_trim
 #'
 #' ## Pass results directly to conscape_prep() and run_conscape()
 #' # td$tile_d, td$tile_trim, td$landmark  --> conscape_prep()
 #' # td$distance_scale, td$theta --> run_conscape()
 #' }
-#' @seealso [conscape_prep()], [run_conscape()]
+#' @seealso [window_design()] and [window_design_scenarios()] for adjusting
+#'   the center width, [conscape_prep()] and [run_conscape()] for the next
+#'   steps, and `vignette("v02-tile-design", package = "ConScapeRtools")`.
 #' @author Bill Peterman
-#' @details
-#' `r_mov` must be in a projected coordinate reference system.
-#' The function relies on helper routines adapted from the `ConScapeR`
-#' package (https://github.com/ConScape/ConScapeR) and uses Julia via
-#' `JuliaConnectoR`.
 #'
 #' @rdname tile_design
 #' @importFrom crayon %+% green red bold cyan
@@ -242,8 +268,8 @@ tile_design <- function(r_mov,
   resy <- r_res[2]
   trim_extent_factor <- max(1, log(trim_threshold) / log(calibration_threshold))
   calibration_radius <- max_d * trim_extent_factor
-  cal_ncol <- max(3L, 2L * ceiling(calibration_radius / resx) + 1L)
-  cal_nrow <- max(3L, 2L * ceiling(calibration_radius / resy) + 1L)
+  cal_ncol <- max(3L, 2L * cells_from_distance(calibration_radius, resx) + 1L)
+  cal_nrow <- max(3L, 2L * cells_from_distance(calibration_radius, resy) + 1L)
   r_crs <- terra::crs(r_mov)
 
   ## Max Values
@@ -311,7 +337,7 @@ tile_design <- function(r_mov,
     proximity = source_proximity,
     threshold = trim_threshold
   )
-  cell_aligned_trim <- ceiling(requested_trim / resx) * resx
+  cell_aligned_trim <- cells_from_distance(requested_trim, resx) * resx
 
   if (!is.null(tile_width)) {
     raw_tile_width <- tile_width
@@ -323,7 +349,7 @@ tile_design <- function(r_mov,
     raw_tile_width <- 2 * cell_aligned_trim / (sqrt(overlap_area_factor) - 1)
     tile_width_source <- "overlap_area_factor"
   }
-  requested_tile_width <- ceiling(raw_tile_width / resx) * resx
+  requested_tile_width <- cells_from_distance(raw_tile_width, resx) * resx
   tile_layout <- tile_dimensions(
     resx = resx,
     tile_d = requested_tile_width,

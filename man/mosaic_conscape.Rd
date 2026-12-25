@@ -14,104 +14,98 @@ mosaic_conscape(
 )
 }
 \arguments{
-\item{out_dir}{Directory containing one ConScape output layer. For results
-returned by \code{\link[=run_conscape]{run_conscape()}}, use a path from the canonical \code{outdirs} map,
-such as \code{result$outdirs$btwn} or \code{result$outdirs$fcon}. All \verb{*.asc} and
-\verb{*.tif} files directly in this directory are treated as tiles belonging to
-that surface.}
+\item{out_dir}{Folder that holds the tiles of one output layer. For results
+from \code{\link[=run_conscape]{run_conscape()}}, use an entry of \code{result$outdirs}, such as
+\code{result$outdirs$fcon}. Every \code{.asc} and \code{.tif} file directly inside the
+folder is treated as a tile of that layer.}
 
-\item{mask}{Optional binary \code{SpatRaster} indicating regions of the
-landscape that are considered valid (e.g., potential habitat).
-Cells with 0 are set to 0 in the output, and cells with \code{NA} in the
-mask become \code{NA} in the output. If provided, it should typically be
-the same mask written by \code{\link[=conscape_prep]{conscape_prep()}}.}
+\item{mask}{Optional single-layer \code{SpatRaster} that marks the cells to
+report, usually the mask written by \code{\link[=conscape_prep]{conscape_prep()}}
+(\code{file.path(prep$asc_dir, "mask", "mask.asc")}). The reassembled raster
+is multiplied by the mask, so mask cells of 0 become 0 and \code{NA} cells
+become \code{NA}. Default \code{NULL} applies no mask.}
 
-\item{tile_trim}{Width (in map units) of the overlapping margins. This
-should match the \code{tile_trim} value stored in the
-\code{"ConScapeRtools_prep"} object returned by \code{\link[=conscape_prep]{conscape_prep()}}, or an
-equivalent value used when creating tiles manually. The margins are
-removed for \code{method = "mosaic"} and \code{method = "merge"}. They are retained
-for \code{method = "sum"} because overlapping buffer cells contain distinct
-contributions that must be added.}
+\item{tile_trim}{Buffer width in map units. Use the \code{tile_trim} stored in
+the object returned by \code{\link[=conscape_prep]{conscape_prep()}}, which records the effective
+width after rounding. The buffer is removed from each tile before
+combining for \code{method = "mosaic"} and \code{method = "merge"}, and kept for
+\code{method = "sum"}.}
 
-\item{method}{Character string indicating how to combine overlapping
-tiles. \code{"sum"} adds tile values where they overlap, treating \code{NA} as 0;
-this is the mathematically correct reduction for additive connectivity
-metrics when \code{\link[=conscape_prep]{conscape_prep()}} used \code{target_mode = "center"}. \code{"mosaic"}
-averages values where tiles overlap. \code{\link[=run_conscape]{run_conscape()}} uses this mean for
-additive metrics under \code{target_mode = "full"} and for all sensitivity or
-elasticity surfaces. \code{"merge"} fills gaps using the first non-\code{NA} tile
-encountered and is mainly useful for diagnostics or non-overlapping
-tiles. The default is \code{"sum"} because the current \code{\link[=conscape_prep]{conscape_prep()}} default
-is \code{target_mode = "center"}.}
+\item{method}{How to combine tiles:
+\itemize{
+\item \code{"sum"} (default) adds tile values cell by cell, treating \code{NA} and other
+non-finite values as 0. Use it for connected habitat and betweenness
+from tiles built with \code{target_mode = "center"}, the default in
+\code{\link[=conscape_prep]{conscape_prep()}}.
+\item \code{"mosaic"} trims the buffer from each tile and averages any cells that
+still overlap. Use it for tiles built with \code{target_mode = "full"}, and
+for criticality and sensitivity layers.
+\item \code{"merge"} trims the buffer and fills each cell from the first tile that
+has a value there. It is mainly useful for checking tiles or for tiles
+that do not overlap.
+}
 
-\item{crs}{Optional coordinate reference system to assign to the
-merged raster. Can be a proj4string, EPSG code (e.g. \code{"EPSG:4326"}),
-or a CRS taken from a \code{SpatRaster}. If \code{NULL} (default), the CRS of
-the first tile is retained.}
+\code{\link[=run_conscape]{run_conscape()}} records the right method for each layer in
+\code{result$diagnostics$mosaic_method}.}
 
-\item{chunk_size}{Maximum number of raster sources per reduction batch.
-Batches are reduced recursively using double-precision files. Small
-batches can keep per-tile values and validity masks in memory until
-the batch is combined. A value of 1 uses pairwise reduction (2 sources).
-Smaller batches limit memory pressure but increase temporary-file I/O.}
+\item{crs}{Optional coordinate reference system for the result, given as
+an EPSG string (for example \code{"EPSG:32617"}), a PROJ or WKT string, or the
+CRS of another \code{SpatRaster}. Default \code{NULL} keeps the CRS of the first
+tile.}
+
+\item{chunk_size}{Positive integer giving the most tiles combined in one
+step. Larger groups are combined in rounds through temporary
+double-precision files. Smaller values use less memory and more
+temporary files. A value of 1 combines tiles in pairs. Default \code{64L}.}
 }
 \value{
-A \code{SpatRaster} representing the combined ConScape surface. Overlapping
-margins are retained for \code{method = "sum"} and trimmed for the other methods.
-The optional CRS and mask are applied before the raster is returned.
-The result is backed by a temporary GeoTIFF for the current R session.
-Use \code{\link[terra:writeRaster]{terra::writeRaster()}} to save a durable result outside the tile and
-run working directories.
+A single-layer \code{SpatRaster} covering all tiles. It is stored in a temporary
+GeoTIFF that lasts for the current R session, so save it with
+\code{\link[terra:writeRaster]{terra::writeRaster()}} in a folder outside the tile and run folders.
+
+\strong{How to read the output.} Values have the units of the layer that was
+reassembled. With \code{method = "sum"}, every cell reflects all tiles whose
+targets it can reach, so the raster is directly comparable with an untiled
+run. Check for seams along tile edges: visible lines usually mean the
+buffer is too narrow or the wrong \code{method} was used.
 }
 \description{
-After running \code{\link[=run_conscape]{run_conscape()}} on tiled landscapes, this function
-reassembles one directory of tile-level outputs into a single \code{SpatRaster}.
-Depending on the reduction method, tiles are retained in full or trimmed to
-remove overlapping margins, then combined and optionally masked to the
-original analysis area.
+\code{mosaic_conscape()} reassembles one folder of tile outputs into a single
+\code{SpatRaster}. \code{\link[=run_conscape]{run_conscape()}} calls it for every output layer when
+\code{mosaic = TRUE}. Call it yourself after \code{run_conscape(mosaic = FALSE)}, or
+to reassemble tiles with a different mask.
 }
-\details{
-For \code{method = "mosaic"} and \code{method = "merge"}, \code{tile_trim} is converted to
-rows and columns and applied symmetrically to all sides. To avoid removing
-an entire tile, the trim width is capped below half the tile width and
-height. For \code{method = "sum"}, the effective trim is zero so contributions
-from neighboring tile buffers are preserved.
+\section{Why the methods differ}{
+The right method follows from how each tile's problem was posed.
 
-After trimming, tiles are combined into a single \code{SpatRaster} according to
-\code{method}. Choice of \code{method} reflects how the per-tile ConScape problem was
-posed:
-\itemize{
-\item \code{"sum"} adds tile values cell-wise, treating \code{NA} as 0. This is the
-correct reduction when each cell appears as a \emph{target} in exactly one
-tile (the \code{target_mode = "center"} case in \code{\link[=conscape_prep]{conscape_prep()}}). Each
-tile contributes the source quality times the sum of target quality
-and proximity over targets in that tile's center
-and similar partial sums for betweenness; summing over tiles recovers the
-full source-to-target sum up to paths that exit the tile buffer.
-\item \code{"mosaic"} averages tile values where they overlap (\code{terra::mosaic} with
-\code{fun = "mean"}). For additive connectivity metrics, this is the legacy
-reduction for \code{target_mode = "full"}. Omitted targets and changed graph
-boundaries affect this approximation; its error need not be negative.
-Sensitivity and elasticity surfaces
-are tile-local estimates rather than partial sums, so \code{\link[=run_conscape]{run_conscape()}}
-also uses this mean reduction for those layers and for tile-local
-criticality. Criticality cannot use center-target sum reduction.
-\item \code{"merge"} (\code{terra::merge}) fills cells with the first non-\code{NA} tile value
-encountered. Useful for diagnostics and for non-overlapping tiles.
+Under \code{target_mode = "center"}, every cell is a target in exactly one
+tile. Each tile output holds the contribution of that tile's center
+targets, including contributions that fall on its buffer cells. Adding the
+tiles, buffers included, recovers the full source-to-target sums except for
+movement that would have left the buffer. Trimming would discard part of
+those sums, so \code{"sum"} keeps the buffers.
+
+Under \code{target_mode = "full"}, each tile output is a complete local
+estimate, and the estimates are least reliable near the tile edge.
+\code{"mosaic"} and \code{"merge"} therefore trim \code{tile_trim} from every side before
+combining. With the \code{tile_trim} stored in the prep object, the trimmed
+tiles are exactly the tile centers, which do not overlap, so each cell
+takes its value from the tile whose center contains it. The trim is capped
+below half the tile width and height so that no tile disappears.
+Criticality and sensitivity layers describe changes in a tile-wide summary
+rather than partial sums, so they also use \code{"mosaic"}.
 }
 
-If a \code{mask} is supplied, the function checks for compatible CRS, then crops
-and/or resamples the mosaicked raster to match the mask's extent and
-resolution (using nearest-neighbor resampling if needed) before applying
-the mask via cell-wise multiplication.
-
-This function is normally called internally by \code{\link[=run_conscape]{run_conscape()}} when
-\code{mosaic = TRUE}. For manual post-processing, call \code{\link[=run_conscape]{run_conscape()}} with
-\code{mosaic = FALSE}, select a layer directory from \code{result$outdirs}, and use
-the corresponding method recorded in \code{result$diagnostics$mosaic_method}.
+\section{Masking}{
+When \code{mask} is supplied, the function checks that the coordinate reference
+systems agree, brings the result onto the mask grid (cropping first and
+resampling with nearest neighbor only if needed), and multiplies by the
+mask. \code{\link[=run_conscape]{run_conscape()}} converts the zeros in the prep mask to \code{NA} before
+calling this function, so its rasters are \code{NA} outside habitat.
 }
+
 \examples{
+# Reassemble one tiny tile written to a temporary folder.
 tile_dir <- tempfile("conscape-output-")
 dir.create(tile_dir)
 tile <- terra::rast(nrows = 3, ncols = 3)
@@ -171,11 +165,13 @@ cs_fcon <- mosaic_conscape(out_dir   = cs_res$outdirs$fcon,
                            tile_trim = prep$tile_trim,
                            method    = cs_res$diagnostics$mosaic_method[["fcon"]],
                            crs       = terra::crs(habitat))
-plot(c(cs_btwn, cs_fcon))
+terra::plot(c(cs_btwn, cs_fcon))
 }
 }
 \seealso{
-\code{\link[=conscape_prep]{conscape_prep()}}, \code{\link[=run_conscape]{run_conscape()}}
+\code{\link[=conscape_prep]{conscape_prep()}}, \code{\link[=run_conscape]{run_conscape()}}, and
+\code{vignette("v03-validation-performance", package = "ConScapeRtools")}
+for manual reassembly and checks of tiled results.
 }
 \author{
 Bill Peterman

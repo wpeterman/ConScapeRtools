@@ -472,7 +472,15 @@ function conscape(src_dir, mov_dir, target_dir, out_dir, r_target, r_source, r_r
                     end
                     _check_coarse_target_mass(g, coarse_target_qualities, land_mark)
 
-                    has_targets(x) = x isa SparseMatrixCSC ? (nnz(x) > 0) : any(x .> 0.0)
+                    # Count only targets on nodes that survived pruning. The
+                    # target matrix still holds values at pruned cells, such
+                    # as positive-quality cells with zero affinity, which no
+                    # path can reach. When every positive target is on such a
+                    # cell, the solvers below stop with "No retained target
+                    # nodes". The tile contributes nothing, so skip it with
+                    # blank outputs, as for a tile with no targets at all.
+                    retained_nodes = g.id_to_grid_coordinate_list
+                    has_targets(x) = any(i -> x[i] > 0.0, retained_nodes)
 
                     if !has_targets(coarse_target_qualities)
                         blank = fill(NaN, size(mov_prob)...)

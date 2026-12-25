@@ -6,45 +6,118 @@
 \alias{ConScapeRtools}
 \title{ConScapeRtools: Tiled ConScape Workflows from R}
 \description{
-ConScapeRtools prepares raster inputs, runs randomized shortest-path
-connectivity analyses through Julia and ConScape.jl, and combines tiled
-outputs into continuous raster surfaces. The stable workflow separates the
-disposable tile directory created by \code{\link[=conscape_prep]{conscape_prep()}} from the run output
-directory used by \code{\link[=run_conscape]{run_conscape()}}.
-
-Start with \code{vignette("ConScapeRtools_Guide", package = "ConScapeRtools")}
-for the complete workflow. Use
-\code{vignette("Tiled_ConScape_Validation_and_Performance", package = "ConScapeRtools")} to choose windows and evaluate buffer convergence.
+ConScape is a Julia library that measures how well a landscape connects
+habitat for a moving organism. It weights every pair of raster cells by
+their habitat quality and by how easily an animal can travel between them,
+using the randomized shortest-path (RSP) movement model. That model spans the
+range from a purely random walk to strict least-cost movement. ConScapeRtools
+runs these calculations from R. Because the cost of an RSP analysis grows
+quickly with the number of raster cells, the package splits a large
+landscape into overlapping tiles, runs ConScape on each tile, and combines
+the tile outputs into continuous rasters. It also helps you choose tile
+sizes, check the tiled answer against an untiled run, and map how sensitive
+connectivity is to local change.
 }
-\section{Main workflow}{
-
+\section{Start here}{
+Work through \code{vignette("v01-getting-started", package = "ConScapeRtools")}
+first. It sets up Julia, runs one complete analysis on the bundled example
+rasters, and shows how to read each output. Then turn to the vignette for
+your next question:
 \itemize{
-\item \code{\link[=tile_design]{tile_design()}} calibrates tile dimensions and distance decay.
-\item \code{\link[=conscape_prep]{conscape_prep()}} writes matched target, source, and affinity tiles.
-\item \code{\link[=run_conscape]{run_conscape()}} runs ConScape and returns mosaicked results plus output
-directories and diagnostics.
-\item \code{\link[=mosaic_conscape]{mosaic_conscape()}} reconstructs a raster manually from saved tile output.
-\item \code{\link[=conscape_efficiency_assessment]{conscape_efficiency_assessment()}} compares candidate tiling designs before
-running Julia.
+\item \code{vignette("v02-tile-design", package = "ConScapeRtools")} chooses the
+movement, decay, and tile parameters.
+\item \code{vignette("v03-validation-performance", package = "ConScapeRtools")}
+checks tiled results against an untiled reference and covers parallel
+runs on large landscapes.
+\item \code{vignette("v04-sensitivity", package = "ConScapeRtools")} maps
+sensitivity, elasticity, and criticality.
+}
+
+\link{ConScapeRtools-glossary} defines the terms used throughout the help pages
+and vignettes.
+}
+
+\section{The basic workflow}{
+\tabular{ll}{
+   Step \tab Functions \cr
+   1. Start Julia and confirm ConScape loads \tab \code{\link[=conscape_julia_start]{conscape_julia_start()}}, \code{\link[=conscape_julia_status]{conscape_julia_status()}} \cr
+   2. Calibrate distance decay and tile sizes \tab \code{\link[=tile_design]{tile_design()}} \cr
+   3. Compare alternative tile sizes \tab \code{\link[=window_design]{window_design()}}, \code{\link[=window_design_scenarios]{window_design_scenarios()}}, \code{\link[=conscape_efficiency_assessment]{conscape_efficiency_assessment()}} \cr
+   4. Write matched tiles \tab \code{\link[=conscape_prep]{conscape_prep()}} \cr
+   5. Run ConScape and mosaic the tiles \tab \code{\link[=run_conscape]{run_conscape()}}, \code{\link[=mosaic_conscape]{mosaic_conscape()}} \cr
+   6. Read and map the results \tab \code{print()}, \code{summary()}, and \code{plot()} methods (\link{conscape_s3_methods}) \cr
+}
+}
+
+\section{Sensitivity and criticality}{
+\code{\link[=conscape_sensitivity]{conscape_sensitivity()}} describes the sensitivity or elasticity surfaces
+that \code{\link[=run_conscape]{run_conscape()}} should add to a run. These outputs need a ConScape
+build that is not yet a registered release. Install it once with
+\code{\link[=conscape_sensitivity_setup]{conscape_sensitivity_setup()}}. Criticality, the loss of connected habitat
+when a cell is removed, is requested through the \code{metrics} argument of
+\code{\link[=run_conscape]{run_conscape()}}.
+}
+
+\section{Reference topics}{
+\tabular{ll}{
+   Topic \tab What it covers \cr
+   \link{ConScapeRtools-glossary} \tab Plain-language definitions of the terms used in the documentation \cr
+   \code{\link[=conscape_api_slots]{conscape_api_slots()}} \tab How the R arguments map to ConScape slots and functions \cr
+   \link{conscape-julia} \tab Starting, reusing, and stopping Julia, plus the opt-in installation helpers \cr
+   \link{conscape_s3_methods} \tab Printing, summarizing, and plotting design, prep, result, and sensitivity objects \cr
+   \code{\link[=plot.ConScapeResults]{plot.ConScapeResults()}} \tab Mapping the raster layers returned by \code{\link[=run_conscape]{run_conscape()}} \cr
+   \link{suitability.asc}, \link{affinity.asc}, \link{patches.shp} \tab The example data installed with the package \cr
 }
 }
 
 \section{External software}{
+Julia (version 1.10 or later) and the Julia package ConScape.jl (version
+0.3.0 or later) are separate installations. Analysis functions never
+install or update Julia packages. Installation happens only when you call a
+setup helper or pass \code{install_libraries = TRUE} to \code{\link[=conscape_julia_start]{conscape_julia_start()}}.
+}
 
-Julia and ConScape.jl are external requirements. Normal analysis functions
-never install or update Julia packages. Use \code{install_libraries = TRUE} or an
-explicit setup helper only when you intend to modify a Julia environment.
+\section{Experimental tools}{
+The ConScape development backend, \code{run_conscape(backend = "conscape_dev")},
+is disabled in this release because the audited upstream revision fails.
+It stops before Julia starts or any output is removed. Its arguments and
+\code{\link[=conscape_dev_backend_setup]{conscape_dev_backend_setup()}} remain available for a future repair.
 }
 
 \section{License and attribution}{
-
 The package is distributed under GPL-2. Its optimized Julia metric helpers
-adapt numerical routines by the ConScape.jl contributors. The installed
-\code{COPYRIGHTS} file records upstream source versions and modifications and
-preserves the original MIT notice for preexisting ConScapeRtools code.
-Locate it with \code{system.file("COPYRIGHTS", package = "ConScapeRtools")}.
+adapt numerical routines written by the ConScape.jl contributors. The
+installed \code{COPYRIGHTS} file records the upstream source versions and
+modifications and preserves the original MIT notice for preexisting
+ConScapeRtools code. Locate it with
+\code{system.file("COPYRIGHTS", package = "ConScapeRtools")}.
 }
 
+\section{Citation}{
+Run \code{citation("ConScapeRtools")} to cite this package. Cite Van Moorter et
+al. (2023) for the ConScape library and Van Moorter et al. (2021) for the
+connectivity framework it implements.
+}
+
+\examples{
+# Translate a 5,400 m tile with a 1,350 m buffer into raster cells for the
+# bundled 270 m example landscape. This step does not need Julia.
+habitat <- terra::rast(system.file("extdata", "suitability.asc",
+                                   package = "ConScapeRtools"))
+wd <- window_design(habitat, tile_d = 5400, tile_trim = 1350, landmark = 5L)
+wd   # 20-cell centers with 5-cell buffers
+
+}
+\references{
+Van Moorter, B., Kivimäki, I., Noack, A., Devooght, R., Panzacchi, M.,
+Hall, K. R., Leleux, P., and Saerens, M. (2023). Accelerating advances in
+landscape connectivity modelling with the ConScape library. \emph{Methods in
+Ecology and Evolution}, 14, 133-145. \doi{10.1111/2041-210X.13850}
+
+Van Moorter, B., Kivimäki, I., Panzacchi, M., and Saerens, M. (2021).
+Defining and quantifying effective connectivity of landscapes for species'
+movements. \emph{Ecography}. \doi{10.1111/ecog.05351}
+}
 \seealso{
 Useful links:
 \itemize{

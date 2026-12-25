@@ -108,86 +108,118 @@ prepare_conscape_dev_project <- function(jl_home,
   project
 }
 
-#' Manage the Julia session used by ConScapeRtools
+#' Start, check, and stop Julia, and install ConScape builds
 #'
 #' @description
-#' Start, reuse, inspect, or stop the Julia session used by ConScapeRtools.
-#' These helpers are useful when running several Julia-backed operations in the
-#' same R session and avoiding repeated Julia startup time.
+#' ConScapeRtools runs ConScape in a Julia session that it opens through the
+#' `JuliaConnectoR` package. These helpers manage that session:
 #'
-#' @param jl_home Path to the `bin` directory where the Julia executable
-#'   is installed.
-#' @param install_libraries Logical. If `TRUE`, install or update the required
-#'   Julia libraries before importing them. Default is `FALSE`.
-#' @param restart Logical. If `TRUE`, stop any existing Julia session before
-#'   starting a new one. Use this after changing Julia paths, thread counts, or
-#'   distributed-worker settings. Default is `FALSE`.
-#' @param quiet Logical. If `TRUE`, suppress routine setup messages. Default is
+#' * `conscape_julia_start()` starts Julia and confirms that ConScape and its
+#'   helper packages load.
+#' * `conscape_julia_status()` reports whether a session started by
+#'   ConScapeRtools is open.
+#' * `conscape_julia_stop()` closes that session.
+#'
+#' Two opt-in helpers change a Julia environment and may download packages:
+#'
+#' * `conscape_sensitivity_setup()` installs the ConScape build needed for
+#'   sensitivity outputs.
+#' * `conscape_dev_backend_setup()` prepares a separate project for the
+#'   experimental development backend, which is disabled in this release.
+#'
+#' @param jl_home Character string giving the path to the `bin` directory that
+#'   holds the Julia executable, for example
+#'   `"C:/Users/you/AppData/Local/Programs/Julia-1.12.6/bin"`. Run
+#'   `Sys.BINDIR` in Julia to print it.
+#' @param install_libraries Logical. If `TRUE`, run `Pkg.add("ConScape")` in
+#'   the active Julia environment before loading the required packages. This
+#'   installs or updates the registered ConScape release and may download
+#'   files. If you installed the sensitivity build, it may switch ConScape back
+#'   to the registered release, so rerun `conscape_sensitivity_setup()`
+#'   afterward. Default `FALSE` only checks that the packages load.
+#' @param restart Logical. If `TRUE`, stop any existing session before
+#'   starting a new one. Use it after changing the Julia path, thread counts,
+#'   or distributed-worker settings. Default `FALSE` reuses an open session.
+#' @param quiet Logical. If `TRUE`, suppress routine setup messages. Default
 #'   `FALSE`.
-#' @param project Directory for a dedicated Julia project environment.
-#'   Defaults to a package cache directory. Used by
-#'   `conscape_dev_backend_setup()` only.
-#' @param rev Git branch, tag, or commit for the ConScape dependency.
-#'   `conscape_dev_backend_setup()` defaults to the audited commit
-#'   `"9aa05cc0b0c22b9d815d3051925010a2344eada0"` from the experimental
-#'   `alg_efficiency` branch;
-#'   that execution backend is disabled in this release. Its setup helper is
-#'   retained only for upstream investigation and does not enable execution.
-#'   `conscape_sensitivity_setup()` defaults to `"sensitivity"`.
-#' @param url Git URL for ConScape.jl.
-#' @param force Logical. If `TRUE`, remove any existing ConScape dependency
-#'   before adding the requested revision. For `conscape_sensitivity_setup()`
-#'   this replaces a registered-release ConScape with the branch build (use
-#'   when an older ConScape is pinned and `Pkg.add` will not move it).
-#'
-#' @return
-#' `conscape_julia_start()` and `conscape_julia_stop()` return `invisible(NULL)`.
-#' `conscape_julia_status()` returns a single logical value indicating whether
-#' ConScapeRtools recorded a successful start without a subsequent stop.
-#' `conscape_dev_backend_setup()` returns the normalized Julia project path.
-#' `conscape_sensitivity_setup()` returns, invisibly, the installed ConScape
-#' version string (e.g. `"0.3.0"`).
+#' @param project Directory for the dedicated Julia project used by
+#'   `conscape_dev_backend_setup()`. Default `NULL` uses a folder in the
+#'   package's user cache directory ([tools::R_user_dir()]).
+#' @param rev Git branch, tag, or commit of ConScape.jl to install.
+#'   `conscape_sensitivity_setup()` defaults to the `"sensitivity"` branch.
+#'   `conscape_dev_backend_setup()` defaults to the audited development commit
+#'   `"9aa05cc0b0c22b9d815d3051925010a2344eada0"` on the `alg_efficiency`
+#'   branch, retained for upstream investigation only.
+#' @param url Git URL of the ConScape.jl repository. Default
+#'   `"https://github.com/ConScape/ConScape.jl"`.
+#' @param force Logical. If `TRUE`, remove the existing ConScape dependency
+#'   before adding the requested revision. Use it when an older pinned
+#'   ConScape will not move to the branch build. Default `FALSE`.
 #'
 #' @details
-#' `conscape_julia_status()` reports sessions started through ConScapeRtools.
-#' It does not inspect or alter private state in `JuliaConnectoR`.
+#' # Reusing a session
 #'
-#' Reusing a Julia session is usually faster for repeated calls, but Julia
-#' process settings such as `JULIA_NUM_THREADS` are fixed when Julia starts.
-#' Restart Julia after changing those settings or after an error that may have
-#' left Julia state uncertain.
+#' Starting Julia and compiling ConScape takes time, often longer than a small
+#' analysis. [tile_design()] and [run_conscape()] stop Julia when they finish
+#' unless you pass `stop_julia = FALSE`. To reuse one session across several
+#' calls, start it once with `conscape_julia_start()`, pass
+#' `stop_julia = FALSE` to each call, and finish with `conscape_julia_stop()`.
+#' Settings such as `JULIA_NUM_THREADS` are fixed when Julia starts, so
+#' restart Julia after changing them or after an error that may have left the
+#' session in an uncertain state.
+#'
+#' `conscape_julia_status()` reports only sessions started through
+#' ConScapeRtools. It does not inspect or alter private `JuliaConnectoR`
+#' state.
+#'
+#' # Installing the sensitivity build
 #'
 #' `conscape_sensitivity_setup()` installs the ConScape `sensitivity` branch
-#' in the active Julia environment. This build provides
-#' `ConScape.sensitivity` and `ConScape.sensitivity_simulation`.
-#' Registered ConScape 0.3.0 already supplies `criticality` and
-#' `betweenness_qweighted`. You need the branch only for sensitivity outputs.
-#' It is an explicit, opt-in install: ConScapeRtools never installs or swaps
-#' Julia packages as a side effect of a normal [run_conscape()] call.
+#' into the default Julia environment in a separate Julia process, then checks
+#' that `ConScape.sensitivity` and `ConScape.sensitivity_simulation` exist.
+#' You need it only for sensitivity outputs. The registered ConScape 0.3.0
+#' release already supplies `criticality` and `betweenness_qweighted`.
+#' ConScapeRtools never installs or swaps Julia packages during a normal
+#' [run_conscape()] call.
 #'
-#' On Linux, command-line setup helpers start Julia with an empty
-#' `LD_LIBRARY_PATH` so R's library paths cannot override Julia's bundled
-#' libraries. This matches the default used by `JuliaConnectoR` for normal
-#' sessions and does not change the calling R process's environment.
+#' On Linux, the command-line setup helpers start Julia with an empty
+#' `LD_LIBRARY_PATH`, so R's library paths cannot override the libraries
+#' bundled with Julia. This matches `JuliaConnectoR`'s default for normal
+#' sessions and leaves the calling R process unchanged.
+#'
+#' @return
+#' * `conscape_julia_start()` and `conscape_julia_stop()` return `NULL`
+#'   invisibly. They are called for their side effects.
+#' * `conscape_julia_status()` returns `TRUE` when ConScapeRtools recorded a
+#'   successful start without a later stop, and `FALSE` otherwise.
+#' * `conscape_sensitivity_setup()` returns, invisibly, the installed ConScape
+#'   version string, such as `"0.3.0"`.
+#' * `conscape_dev_backend_setup()` returns the normalized path of the Julia
+#'   project it prepared.
+#'
+#' @seealso [run_conscape()], [tile_design()], [conscape_sensitivity()], and
+#'   `vignette("v01-getting-started", package = "ConScapeRtools")` for
+#'   installation steps.
 #'
 #' @examples
-#' ## This check does not start Julia.
+#' # This check does not start Julia.
 #' conscape_julia_status()
 #'
 #' \dontrun{
-#' jl_home <- "/path/to/julia/bin"
+#' jl_home <- "/path/to/julia/bin"   # Sys.BINDIR in Julia
 #'
-#' ## Verify an existing Julia and ConScape installation.
+#' # Confirm an existing Julia and ConScape installation.
 #' conscape_julia_start(jl_home)
+#' conscape_julia_status()           # TRUE while the session is open
 #' conscape_julia_stop()
 #'
-#' ## Installation is explicit and may access the internet.
+#' # Installation is explicit and may download packages.
 #' conscape_julia_start(jl_home, install_libraries = TRUE)
 #' conscape_julia_stop()
 #'
-#' ## Experimental setup helpers also modify Julia environments explicitly.
-#' conscape_dev_backend_setup(jl_home)
+#' # Opt-in helpers that modify Julia environments.
 #' conscape_sensitivity_setup(jl_home)
+#' conscape_dev_backend_setup(jl_home)
 #' }
 #'
 #' @name conscape-julia

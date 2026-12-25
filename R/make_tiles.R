@@ -58,9 +58,10 @@
 #'   list) is `overlap_cells * resx`. This value can differ from the
 #'   user-supplied `tile_trim` but will always be at least as large.
 #'
-#' The interior polygons returned here are typically passed internally to
-#' `tile_rast()` to construct extended tiles that include the overlap on
-#' all sides. Those extended tiles are then sent to ConScape, and
+#' [conscape_prep()] passes the interior polygons to the internal matched
+#' tile writer (`tile_rast_triplets()`), which builds extended tiles that
+#' include the overlap on all sides. Those extended tiles are then sent to
+#' ConScape, and
 #' [mosaic_conscape()] later combines them using the same landmark-aligned
 #' overlap. Sum reductions retain the overlap; mean and merge reductions trim
 #' it before combining tiles.
@@ -122,10 +123,20 @@ make_tiles <- function(r,
   c(list(cs_tiles = cs_tiles, tile_num = ids), layout)
 }
 
+# Convert a map distance to a whole number of cells, rounding up. A distance
+# that is an exact multiple of the cell size can divide to a value just above
+# the whole number in floating point (20 * 463.312716528 / 463.312716528 is
+# 20.000000000000004), and plain ceiling() would then add a cell. The
+# tolerance absorbs that rounding error but is far smaller than any real
+# fraction of a cell, so genuine partial cells still round up.
+cells_from_distance <- function(distance, res, tol = sqrt(.Machine$double.eps)) {
+  ceiling(distance / res - tol)
+}
+
 # Planning needs only alignment and dimensions, even for millions of tiles.
 tile_dimensions <- function(resx, tile_d, tile_trim, landmark) {
   npix <- as.integer(landmark)
-  tile_cells_raw <- ceiling(tile_d / resx)
+  tile_cells_raw <- cells_from_distance(tile_d, resx)
   tile_cells <- max(npix, ceiling(tile_cells_raw / npix) * npix)
 
   # npix = landmark (number of pixels in coarse-grain window)
@@ -133,7 +144,7 @@ tile_dimensions <- function(resx, tile_d, tile_trim, landmark) {
 
   min_cells <- max(
     floor(npix / 2),          # need at least half-window on each side
-    ceiling(tile_trim / resx) # user minimum in cells
+    cells_from_distance(tile_trim, resx) # user minimum in cells
   )
 
   # force overlap_cells to be a multiple of npix

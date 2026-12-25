@@ -1,99 +1,128 @@
-#' Translate tile design into WindowedProblem and BatchProblem parameters
+#' Convert a tile design between map units and cells
 #'
 #' @description
-#' Converts a map-unit ConScapeRtools tile design into the cell-unit
-#' `centersize` and `buffer` parameters used by the experimental
-#' `backend = "conscape_dev"` workflows. Use [tile_design()] first when the
-#' goal is to choose biologically meaningful distances from a species'
-#' dispersal ability. Use `window_design()` after that to make the same design
-#' usable by ConScape development `WindowedProblem` and `BatchProblem` objects.
+#' `window_design()` expresses one tile geometry in two forms: `tile_d` and
+#' `tile_trim` in map units, and `centersize` and `buffer` in cells. It also
+#' reports how much larger each buffered tile is than its center, which is
+#' the main driver of computing cost. Use it after [tile_design()] to get
+#' arguments for [conscape_prep()], or on its own to see how a given center
+#' and buffer would divide a raster.
 #'
-#' @param r `SpatRaster` used to determine cell size, raster dimensions, and
-#'   approximate job counts. This should be the analysis raster or a raster
-#'   with the same resolution and extent.
-#' @param design Optional object returned by [tile_design()]. If supplied,
-#'   `tile_d`, `tile_trim`, `landmark`, `theta`, and `distance_scale` are read
-#'   from this object unless explicitly overridden.
-#' @param tile_d Interior tile or center-window width in map units. Optional
-#'   when `design` is supplied or when `centersize` and `buffer` are supplied.
-#' @param tile_trim Buffer or trim distance in map units. Optional when
-#'   `design` is supplied or when `centersize` and `buffer` are supplied.
-#' @param landmark Integer coarse-graining window size used for landmark
-#'   alignment. If `NULL`, the value is taken from `design` when available,
-#'   otherwise `10L`.
-#' @param centersize Optional center window size. If supplied, `buffer` must
-#'   also be supplied. By default this is interpreted in cells.
-#' @param buffer Optional buffer width around each center window. If supplied,
-#'   `centersize` must also be supplied. By default this is interpreted in
-#'   cells.
-#' @param window_units Units for explicitly supplied `centersize` and `buffer`:
-#'   `"cells"` or `"map"`.
+#' @param r `SpatRaster` that sets the cell size and raster dimensions. Use the
+#'   analysis raster or another raster on the same grid.
+#' @param design Optional object returned by [tile_design()]. When supplied,
+#'   `tile_d`, `tile_trim`, and `landmark` are read from it unless you also
+#'   pass those arguments. Its `theta` and `distance_scale` are copied into the
+#'   result unchanged.
+#' @param tile_d Tile center width in map units. Not needed when `design`, or
+#'   `centersize` and `buffer`, are supplied.
+#' @param tile_trim Buffer width in map units. Not needed when `design`, or
+#'   `centersize` and `buffer`, are supplied.
+#' @param landmark Positive integer giving the coarse-graining window width in
+#'   cells. Map-unit widths are rounded up to multiples of this value, as in
+#'   [conscape_prep()]. Default `NULL` uses `design$landmark` when available
+#'   and `10L` otherwise.
+#' @param centersize,buffer Optional center and buffer widths given directly,
+#'   in cells unless `window_units = "map"`. Supply both or neither. They are
+#'   rounded up to whole cells but not to multiples of `landmark`;
+#'   [conscape_prep()] rounds them further. Check
+#'   `diagnostics$landmark_aligned` before passing them on.
+#' @param window_units Units for `centersize` and `buffer`: `"cells"`
+#'   (default) or `"map"` (map units).
 #'
 #' @details
-#' ConScape development windows separate two ideas that are combined in the
-#' classic tiled workflow:
+#' # Centers and buffers
 #'
-#' * `centersize` is the retained target window. These are the cells whose
-#'   outputs are intended to be kept from a given window.
-#' * `buffer` is the contextual margin around the center. Source qualities,
-#'   target qualities, and affinities in this margin are used in the
-#'   calculation so the center cells see nearby landscape context.
+#' * `centersize` is the width of a tile center. Under the default
+#'   `target_mode = "center"` in [conscape_prep()], only center cells act as
+#'   targets, and tile centers do not overlap.
+#' * `buffer` is the width of the margin around the center. Source qualities
+#'   and affinities in the buffer take part in the calculation, so movement
+#'   toward the center is not cut off at the center edge. Buffer outputs from
+#'   neighboring tiles are added together when the tiles are reassembled.
 #'
-#' The total source/context window has width `centersize + 2 * buffer` cells.
-#' For randomized shortest-path connectivity, a useful first-order workload
-#' proxy is:
+#' A buffered tile is `centersize + 2 * buffer` cells wide.
 #'
-#' `source_window_cells * center_cells * expected_windows`.
+#' # Rounding
 #'
-#' This is not an exact runtime formula, but it tracks the key scaling pressure:
-#' more source cells and more target cells make each window more expensive, and
-#' smaller center windows increase the number of windows.
+#' When you supply `design`, or `tile_d` and `tile_trim`, `window_design()`
+#' applies the same landmark rounding as [conscape_prep()], so the result
+#' matches the tiles that [conscape_prep()] will build:
 #'
-#' When `design` or map-unit `tile_d` and `tile_trim` are supplied,
-#' `window_design()` calls the same internal landmark-alignment logic used by
-#' [conscape_prep()]. This makes the returned `centersize` and `buffer`
-#' consistent with the classic tiled workflow:
+#' * `centersize` is the rounded center width in cells;
+#' * `buffer` is the rounded buffer width in cells;
+#' * `tile_d` equals `centersize` times the cell size; and
+#' * `tile_trim` equals `buffer` times the cell size.
 #'
-#' * `centersize = tile_cells`
-#' * `buffer = overlap_cells`
-#' * `tile_d = centersize * cell size`
-#' * `tile_trim = buffer * cell size`
+#' When you supply `centersize` and `buffer` directly, they are only rounded up
+#' to whole cells. If either is not a multiple of `landmark`,
+#' `diagnostics$landmark_aligned` is `FALSE` and [conscape_prep()] will build
+#' wider tiles than the diagnostics describe.
 #'
-#' Practical guidance:
+#' # Workload diagnostics
 #'
-#' * Choose `buffer` from biology first. In practice this means using
-#'   [tile_design()] with a defensible `max_d` and `trim_threshold`.
-#' * Choose `centersize` from compute constraints second. Larger centers
-#'   reduce repeated overlap work but increase per-window memory and solve
-#'   size. Smaller centers are safer for memory but repeat more buffered
-#'   context.
-#' * Inspect `overlap_area_factor`. Values near 2 to 4 are often reasonable
-#'   starting points. Very large values mean the buffer dominates the center,
-#'   so most compute is repeated context.
-#' * Pass `prep_args` to [conscape_prep()] and use the classic backend.
-#'   The experimental dev backend is disabled because its audited upstream
-#'   revision fails. `run_args` is retained for future upstream repair, not
-#'   as a working alternative to the classic workflow.
+#' `overlap_area_factor` is the area of a buffered tile divided by the area of
+#' its center, `(centersize + 2 * buffer)^2 / centersize^2`. A value of 4
+#' means each tile solves a problem four times larger than the area whose
+#' targets it covers. `workload_proxy` multiplies the cells in a buffered tile,
+#' the cells in its center, and the number of windows. It ranks designs by
+#' relative cost. It does not predict run time.
+#'
+#' `expected_windows`, and therefore `workload_proxy`, count windows in the
+#' layout used by the development backend, where the outer buffer lies inside
+#' the raster: window starts run from cell 1 to `n - 2 * buffer` in steps of
+#' `centersize`. [conscape_prep()] pads the raster edge instead and creates
+#' `ceiling(n / centersize)` tiles along each side, so it can create more
+#' tiles than `expected_windows` reports. Use [window_design_scenarios()] or
+#' [conscape_efficiency_assessment()] for tile counts from the standard
+#' workflow.
+#'
+#' # Practical guidance
+#'
+#' * Choose `buffer` from biology first, by running [tile_design()] with a
+#'   defensible `max_d` and `trim_threshold`.
+#' * Choose `centersize` from computing limits second. Larger centers repeat
+#'   less buffer work but need more memory per tile. Smaller centers fit in
+#'   less memory but repeat more buffer.
+#' * Inspect `overlap_area_factor`. Values near 2 to 4 are reasonable starting
+#'   points. Much larger values mean the buffer dominates the center, so most
+#'   of the computation is repeated.
+#' * Pass `prep_args` to [conscape_prep()]. The experimental development
+#'   backend is disabled in this release, and `run_args` is kept only for
+#'   future upstream repair.
 #'
 #' @return
-#' A named list of class `"ConScapeRtools_window_design"` with:
+#' An object of class `"ConScapeRtools_window_design"`: a named list with
+#' these elements.
 #'
-#' * `centersize` and `buffer` in cells for [conscape_prep()].
-#' * `tile_d` and `tile_trim` in map units for [conscape_prep()].
-#' * `centersize_map` and `buffer_map`: the same geometry in map units.
-#' * `landmark`: the integer coarse-graining interval.
-#' * `theta` and `distance_scale`: values copied from `design`, or `NA`.
-#' * `run_args`: cell-unit arguments retained for the disabled dev backend.
-#' * `prep_args`, a small list suitable for [conscape_prep()] center-buffer
-#'   preparation.
-#' * `classic_prep_args`: equivalent map-unit preparation arguments.
-#' * `diagnostics`: raster `nrow`, `ncol`, `resolution`; development-window
-#'   starting cells `starts_x`, `starts_y` and their `expected_windows` count;
-#'   `center_cells`, `source_window_cells`, `total_window_width_cells`,
-#'   `overlap_area_factor`, `workload_proxy`, and `landmark_aligned`.
-#'   The retained development-window counts exclude outer buffers, unlike
-#'   externally padded classic tiles. Use [window_design_scenarios()] for
-#'   classic tile counts and full-matrix storage proxies.
+#' * `centersize`, `buffer`: center and buffer widths in cells.
+#' * `tile_d`, `tile_trim`: the same widths in map units. With
+#'   `window_units = "map"`, these are the values you supplied; otherwise they
+#'   equal `centersize` and `buffer` times the cell size.
+#' * `centersize_map`, `buffer_map`: `centersize` and `buffer` times the cell
+#'   size.
+#' * `landmark`: the coarse-graining window width in cells.
+#' * `theta`, `distance_scale`: copied from `design`, or `NA`.
+#' * `prep_args`: a list of `centersize`, `buffer`, `window_units = "cells"`,
+#'   `target_mode = "center"`, and `landmark`, ready to pass to
+#'   [conscape_prep()] with [do.call()].
+#' * `classic_prep_args`: the same request as `tile_d`, `tile_trim`, and
+#'   `landmark`.
+#' * `run_args`: `centersize` and `buffer` for the disabled development
+#'   backend.
+#' * `diagnostics`: a list with the raster `nrow`, `ncol`, and `resolution`;
+#'   the development-layout window starts `starts_x` and `starts_y` and their
+#'   count `expected_windows`; `center_cells` (`centersize^2`);
+#'   `source_window_cells` (cells in a buffered tile);
+#'   `total_window_width_cells` (`centersize + 2 * buffer`);
+#'   `overlap_area_factor`; `workload_proxy`; and `landmark_aligned`, which is
+#'   `TRUE` when both widths are multiples of `landmark`.
+#'
+#' **How to read the output.** Printing the object shows the center and
+#' buffer in cells and map units, the buffered tile size, the window count,
+#' and the area factor. `summary()` returns the same values as a data frame
+#' with a short description of each. Look first at `overlap_area_factor`, then
+#' confirm that `landmark_aligned` is `TRUE`.
 #'
 #' @export
 #' @examples
@@ -101,17 +130,22 @@
 #' r <- terra::rast(system.file("extdata", "suitability.asc",
 #'                             package = "ConScapeRtools"))
 #'
+#' # 5400 m centers and 2700 m buffers on a 270 m grid.
 #' wd <- window_design(
 #'   r = r,
 #'   tile_d = 5400,
 #'   tile_trim = 2700,
 #'   landmark = 10L
 #' )
+#' wd
+#' summary(wd)
 #'
-#' wd$run_args
-#' wd$diagnostics
+#' # Arguments for conscape_prep().
+#' wd$prep_args
 #'
-#' @seealso [tile_design()], [conscape_prep()], [run_conscape()]
+#' @seealso [tile_design()] for choosing distances, [conscape_prep()] for
+#'   building the tiles, [window_design_scenarios()] for comparing center
+#'   sizes, and `vignette("v02-tile-design", package = "ConScapeRtools")`.
 window_design <- function(r,
                           design = NULL,
                           tile_d = NULL,
@@ -161,8 +195,8 @@ window_design <- function(r,
     } else {
       tile_d <- centersize
       tile_trim <- buffer
-      centersize_cells <- as.integer(ceiling(tile_d / resx))
-      buffer_cells <- as.integer(ceiling(tile_trim / resx))
+      centersize_cells <- as.integer(cells_from_distance(tile_d, resx))
+      buffer_cells <- as.integer(cells_from_distance(tile_trim, resx))
     }
   } else {
     if (is.null(tile_d) || is.null(tile_trim)) {

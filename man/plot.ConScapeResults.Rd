@@ -2,26 +2,35 @@
 % Please edit documentation in R/plot_conscape.R
 \name{plot.ConScapeResults}
 \alias{plot.ConScapeResults}
-\title{Plot Method for ConScapeResults Objects}
+\title{Map the output layers of a ConScape run}
 \usage{
 \method{plot}{ConScapeResults}(x, layers = NULL, ...)
 }
 \arguments{
-\item{x}{A \code{"ConScapeResults"} object returned by \code{\link[=run_conscape]{run_conscape()}} when
-tiled outputs are mosaicked.}
+\item{x}{A \code{"ConScapeResults"} object returned by \code{\link[=run_conscape]{run_conscape()}} for a
+tiled run with \code{mosaic = TRUE}.}
 
-\item{layers}{Optional character vector naming raster outputs to plot. If
-\code{NULL} (default), all \code{SpatRaster} elements in \code{x} are plotted. Common
-layer names include \code{"btwn"}, \code{"fcon"}, \code{"btwn_qweighted"},
-\code{"criticality"}, and sensitivity names such as \code{"elasticity_quality"}.}
+\item{layers}{Optional character vector of layer names to map. Default
+\code{NULL} maps every raster layer in \code{x}. Layer names include \code{"fcon"},
+\code{"btwn"}, \code{"btwn_qweighted"}, \code{"criticality"}, and sensitivity layers
+such as \code{"elasticity_quality"}.}
 
-\item{...}{Additional arguments passed to \code{terra::plot}}
+\item{...}{Further arguments passed to \code{\link[terra:plot]{terra::plot()}}, such as \code{col} or
+\code{range}.}
 }
 \value{
-Invisibly returns \code{x} after plotting the selected rasters.
+\code{x}, invisibly. The function is called for its plot.
 }
 \description{
-Plot raster outputs stored in a \code{"ConScapeResults"} object.
+Draws the raster layers stored in a \code{"ConScapeResults"} object, two maps
+per row, each titled with a readable layer name (for example, "Connected
+Habitat" for \code{fcon}).
+}
+\details{
+Each layer is drawn with its own color scale, so colors are not comparable
+between panels. Pass a shared \code{range} to compare two layers on one scale.
+Untiled runs return a multi-layer \code{SpatRaster} rather than a
+\code{"ConScapeResults"} object; map those with \code{\link[terra:plot]{terra::plot()}}.
 }
 \examples{
 r <- terra::rast(nrows = 3, ncols = 3)
@@ -29,4 +38,8 @@ terra::values(r) <- seq_len(terra::ncell(r))
 cs_results <- structure(list(fcon = r), class = "ConScapeResults")
 plot(cs_results)
 
+}
+\seealso{
+\code{\link[=run_conscape]{run_conscape()}}, \link{conscape_s3_methods} for \code{print()} and
+\code{summary()}.
 }

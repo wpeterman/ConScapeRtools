@@ -73,3 +73,19 @@ test_that("window_design validates inputs", {
   expect_error(window_design(r, tile_d = -1, tile_trim = 1), "tile_d")
   expect_error(window_design(r, tile_d = 1, tile_trim = -1), "tile_trim")
 })
+
+test_that("window_design keeps exact cell multiples at awkward resolutions", {
+  res <- 463.312716528
+  r <- terra::rast(nrows = 60, ncols = 60, xmin = 0, xmax = 60 * res,
+                   ymin = 0, ymax = 60 * res, vals = 1)
+
+  by_map <- window_design(r, centersize = 20 * res, buffer = 10 * res,
+                          window_units = "map", landmark = 10L)
+  expect_equal(by_map$centersize, 20L)
+  expect_equal(by_map$buffer, 10L)
+
+  by_tile <- window_design(r, tile_d = 20 * res, tile_trim = 10 * res,
+                           landmark = 10L)
+  expect_equal(by_tile$centersize, 20L)
+  expect_equal(by_tile$buffer, 10L)
+})
