@@ -282,3 +282,34 @@ test_that("calibration rejects angular coordinates before starting Julia", {
   expect_error(tile_design(r_mov = r, r_target = r, max_d = 1000, jl_home = "unused"),
                "projected linear units")
 })
+
+test_that("tile_design keeps exact tile widths at awkward resolutions", {
+  res <- 463.312716528
+  r <- terra::rast(nrows = 20, ncols = 20, xmin = 0, xmax = 20 * res,
+                   ymin = 0, ymax = 20 * res, vals = 1)
+
+  testthat::local_mocked_bindings(
+    juliaSetupOk = function() TRUE,
+    ConScapeR_setup = function(...) invisible(TRUE),
+    Grid = function(...) "grid",
+    GridRSP = function(...) "rsp",
+    expected_cost = function(...) matrix(sqrt(outer((-3:3)^2, (-3:3)^2, "+")), ncol = 1),
+    juliaEval = function(...) TRUE,
+    stopJulia = function() invisible(TRUE),
+    .package = "ConScapeRtools"
+  )
+
+  # sqrt(400) * res is an exact multiple of the cell size.
+  out <- tile_design(
+    r_mov = r,
+    r_target = r,
+    max_d = 2 * res,
+    jl_home = "C:/Julia/bin",
+    max_tile_cells = 400,
+    landmark = 2L
+  )
+  expect_equal(out$diagnostics$calibration_ncol, 7)
+  expect_equal(out$diagnostics$tile_cells, 20)
+  expect_equal(out$centersize, 20L)
+  expect_equal(out$tile_d, 20 * res)
+})

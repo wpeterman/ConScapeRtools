@@ -22,155 +22,189 @@ conscape_prep(
 )
 }
 \arguments{
-\item{tile_d}{Target interior tile width in map units (e.g., meters).
-Internally, tile dimensions are converted to a number of cells and rounded
-up to the nearest multiple of \code{landmark} to ensure that coarse–graining
-windows in ConScape align across tiles. Optional when \code{centersize} and
-\code{buffer} are supplied.}
+\item{tile_d}{Width of each tile center, in map units (for example,
+meters). The center is the part of a tile whose cells act as targets
+under \code{target_mode = "center"} and whose output is kept under
+\code{target_mode = "full"}. The width is converted to cells and rounded up to
+a multiple of \code{landmark}, so the effective width can be slightly larger
+than requested. Use the value from \code{\link[=tile_design]{tile_design()}} or \code{\link[=window_design]{window_design()}}.
+Not needed when you supply \code{centersize} and \code{buffer}.}
 
-\item{tile_trim}{Minimum overlap width between neighboring tiles, in map
-units. The actual overlap used may be increased so that the overlap in
-cells is a multiple of \code{landmark}. Mean and merge reductions remove this
-overlap in \code{\link[=mosaic_conscape]{mosaic_conscape()}}, while sum reductions retain it to preserve
-distinct buffer contributions. Optional when \code{centersize} and \code{buffer} are
-supplied.}
+\item{tile_trim}{Minimum buffer width added to every side of a tile center,
+in map units. The buffer lets paths leave the center, so cells near a tile
+edge keep their connections to the surrounding landscape. The width is
+converted to cells and rounded up to a multiple of \code{landmark}, so the
+effective buffer can be wider than requested. When \code{landmark} is 2 or
+more, the buffer is at least \code{landmark} cells wide, even with
+\code{tile_trim = 0}. The returned \code{tile_trim} records the effective width.
+Not needed when you supply \code{centersize} and \code{buffer}.}
 
-\item{asc_dir}{Directory where \code{.asc} tiles and ancillary files will be
-written. If \code{NULL} (default), a new directory is created under the current
-R session's temporary directory. Treat this as a disposable tile working
-directory; do not store model objects, source data, or final results in it.}
+\item{asc_dir}{Directory where the tiles, mask, and tile outlines are
+written. Default \code{NULL} creates a new folder under \code{\link[=tempdir]{tempdir()}}. Treat this
+folder as disposable working space and keep data, model objects, and
+final results elsewhere.}
 
-\item{r_target}{\code{SpatRaster} representing ConScape \code{target_qualities}. May
-be the same object as \code{r_src}. Values below \code{target_threshold} are treated
-as unsuitable and are masked out.}
+\item{r_target}{Single-layer \code{SpatRaster} of target qualities: how valuable
+each cell is as a destination for movement. Usually habitat quality or
+suitability, and often the same raster as \code{r_src}. Cells below
+\code{target_threshold} are removed from the target tiles.}
 
-\item{r_mov}{\code{SpatRaster} representing ConScape cell affinities /
-permeability. These values are converted to graph \code{affinities} with
-\code{ConScape.graph_matrix_from_raster()}; they should not be resistance
-values unless they have first been transformed to affinities.}
+\item{r_mov}{Single-layer \code{SpatRaster} of affinities: how easily an
+individual moves from a cell to its neighbors (higher values mean easier
+movement). ConScape converts it to a movement graph with
+\code{ConScape.graph_matrix_from_raster()}. Do not supply resistance or cost
+values; convert them to affinities first (for example, \code{1 / resistance}).}
 
-\item{r_src}{\code{SpatRaster} representing ConScape \code{source_qualities}. May be
-the same object as \code{r_target}.}
+\item{r_src}{Single-layer \code{SpatRaster} of source qualities: how much each
+cell contributes as a starting point for movement. Often the same raster
+as \code{r_target}.}
 
-\item{target_threshold}{Numeric threshold applied to \code{r_target} to define
-suitable habitat (default \code{0}). Cells with values \verb{< target_threshold} are
-coded as 0 in the mask and set to \code{NA} in the tiled target raster.}
+\item{target_threshold}{Minimum target quality, in the units of \code{r_target},
+for a cell to count as habitat. Cells below it are set to \code{NA} in the
+target tiles and coded 0 in the mask. Default \code{0} keeps every
+non-negative cell.}
 
-\item{clear_dir}{Logical (default \code{FALSE}). If \code{TRUE}, any existing contents
-of \code{asc_dir} are deleted before tiles are written. If \code{FALSE} and
-\code{asc_dir} is not empty, the function stops with an error.}
+\item{clear_dir}{Logical. If \code{TRUE}, delete everything inside \code{asc_dir}
+before writing tiles. Default \code{FALSE} stops with an error when \code{asc_dir}
+already contains files, which protects existing work.}
 
-\item{landmark}{Integer giving the number of pixels in the coarse–graining
-window used by ConScape (the \code{npix} argument in \code{coarse_graining()};
-default \code{10L}). This value is used to ensure that tile dimensions and
-overlaps are aligned with the coarse–graining grid.}
+\item{landmark}{Positive integer giving the width, in cells, of the
+coarse-graining window that ConScape uses to place landmarks (the \code{npix}
+argument of \code{ConScape.coarse_graining()}). Tile widths and buffers are
+rounded to multiples of this value so landmarks fall on one grid across
+tiles. Larger values reduce computation but coarsen the target and
+source representation. Use \code{1L} for no coarse graining. Default \code{10L}.
+Use the same value you used in \code{\link[=tile_design]{tile_design()}}.}
 
-\item{progress}{Logical. If \code{TRUE}, simple text messages are printed to
-report tiling progress.}
+\item{progress}{Logical. If \code{TRUE} (default), print progress messages and a
+progress bar while tiles are written.}
 
-\item{centersize}{Optional center window size used by the buffered-window
-mode. By default this is interpreted as a number of raster cells. When
-supplied with \code{buffer}, \code{tile_d} is derived from \code{centersize} and the
-final mosaicked output is retained for the corresponding center tile.}
-
-\item{buffer}{Optional buffer width used by the buffered-window mode. By
-default this is interpreted as a number of raster cells. When supplied
-with \code{centersize}, \code{tile_trim} is derived from \code{buffer}.}
+\item{centersize, buffer}{Optional alternative to \code{tile_d} and \code{tile_trim}.
+\code{centersize} is the tile center width and \code{buffer} the buffer width on
+each side, given in cells by default (see \code{window_units}). Supply both or
+neither. When supplied, they replace \code{tile_d} and \code{tile_trim} and are
+rounded the same way, so check the returned \code{centersize} and \code{buffer}
+for the widths actually built.}
 
 \item{window_units}{Units for \code{centersize} and \code{buffer}: \code{"cells"}
-(default) or \code{"map"}.}
+(default) or \code{"map"} (map units).}
 
-\item{target_mode}{Controls which cells in a buffered tile act as RSP
-absorbing targets when ConScape solves the tile.
+\item{target_mode}{Which cells in a buffered tile act as targets when
+ConScape solves that tile.
 \itemize{
-\item \code{"center"} (the default under \code{"auto"}) restricts the target raster
-written for each tile to its center cells; buffered source qualities
-and affinities are kept in full. Adjacent tiles' centers are disjoint,
-so every cell is a target in exactly one tile, and \code{\link[=mosaic_conscape]{mosaic_conscape()}}
-(called by \code{\link[=run_conscape]{run_conscape()}}) combines outputs with \code{method = "sum"} to
-reconstruct the global source-to-target sums up to buffer truncation.
-With matching target representation and full graph coverage, this
-recovers the untiled additive metrics within numerical tolerance.
-Test finite-buffer accuracy on representative landscapes.
-\item \code{"full"} preserves the legacy ConScapeRtools behavior: every cell in
-the buffered tile is a target, every tile produces a full surface, and
-overlapping tiles are averaged with \code{method = "mosaic"} (mean). This is
-a tile-local approximation affected by omitted targets and graph
-boundaries, without a guaranteed error direction. Use it for legacy
-comparisons or tile-local sensitivity and criticality estimates.
-\item \code{"auto"} (default) chooses \code{"center"} whenever \code{centersize}/\code{buffer}
-or \code{tile_d}/\code{tile_trim} are supplied. The center-target geometry is
-derived from \code{tile_d} and \code{tile_trim} (rounded to whole cells) when
-those arguments are used.
+\item \code{"center"} keeps only the center cells as targets. Source qualities and
+affinities stay in place across the full buffered tile. Tile centers do
+not overlap, so every cell is a target in exactly one tile, and
+\code{\link[=run_conscape]{run_conscape()}} adds the tile outputs together (\code{method = "sum"} in
+\code{\link[=mosaic_conscape]{mosaic_conscape()}}). The sum matches an untiled run except for
+movement that would have left the buffer (truncation error). Check that
+error on a representative landscape with
+\code{vignette("v03-validation-performance", package = "ConScapeRtools")}.
+\item \code{"full"} keeps every cell in the buffered tile as a target. Each tile
+then produces its own complete surface, and \code{\link[=run_conscape]{run_conscape()}} keeps the
+center of each tile (\code{method = "mosaic"}). Targets outside the buffer
+are missing from every tile, so this is an approximation whose error
+can be positive or negative. Sensitivity and criticality outputs
+require this mode.
+\item \code{"auto"} (default) selects \code{"center"}.
 }}
 }
 \value{
-A named list of class \code{"ConScapeRtools_prep"} with elements:
+An object of class \code{"ConScapeRtools_prep"}: a named list with these
+elements.
 \itemize{
-\item \code{cs_tiles} – \code{SpatVector} of interior tile polygons.
-\item \code{tile_num} – integer vector of tile IDs that contain usable data.
-\item \code{asc_dir} – path to the root directory where \code{.asc} tiles and the mask
-were written.
-\item \code{src}, \code{target}, \code{mov} – subdirectories containing the source, target,
-and movement tiles (as \code{.asc} files).
-\item \code{tile_trim} – effective overlap width in map units (may be larger than
-the user–supplied \code{tile_trim} if increased for landmark alignment).
-\item \code{landmark} – the coarse–graining window size passed in via \code{landmark}.
-\item \code{centersize}, \code{buffer} – effective landmark-aligned cell counts, not the
-unrounded request. Boundary tile centers may be smaller.
-\item \code{target_mode}, \code{window_units}, \code{tile_d}, and \code{target_threshold} record
-the resolved target mode, requested window units, effective center width
-in map units, and applied habitat cutoff.
-\item \code{tile_diagnostics} contains one row per planned tile with file names,
-cell counts and a \code{written} flag. Compare positive target counts before
-and after restricting targets to the center. The prep summary counts
-rows with \code{written = FALSE} as removed tiles.
-\item \code{input_slots} – named paths showing how prepared rasters map to ConScape's
-\code{target_qualities}, \code{source_qualities}, and \code{affinities} slots.
+\item \code{cs_tiles}: \code{SpatVector} of tile center polygons for the tiles that were
+written. The same outlines are saved as \code{tiles.shp} in \code{asc_dir}.
+\item \code{tile_num}: integer IDs of the written tiles.
+\item \code{asc_dir}: path to the tile folder.
+\item \code{src}, \code{target}, \code{mov}: subfolders that hold the source, target, and
+movement tiles.
+\item \code{tile_trim}: effective buffer width in map units, after rounding. Pass
+this value to \code{\link[=mosaic_conscape]{mosaic_conscape()}} when you reassemble tiles yourself.
+\item \code{landmark}: the coarse-graining window width, in cells.
+\item \code{target_mode}: the resolved target mode, \code{"center"} or \code{"full"}.
+\item \code{centersize}, \code{buffer}: effective center and buffer widths, in cells,
+after rounding. Tiles at the raster edge can have smaller centers.
+\item \code{window_units}: the units requested for \code{centersize} and \code{buffer}.
+\item \code{tile_d}: effective center width in map units, after rounding.
+\item \code{target_threshold}: the habitat cutoff that was applied.
+\item \code{tile_diagnostics}: a data frame with one row per planned tile. Columns
+\code{idx}, \code{file}, \code{nrow}, \code{ncol}, \code{ncell}, and \code{target_mode} describe the
+tile. The \verb{n_finite_*} and \verb{n_positive_*} columns count finite and
+positive cells in the buffered target, source, and movement tiles. The
+\verb{*_output_target} columns count the targets ConScape solves for, which
+are only the center cells under \code{"center"}. \code{written} is \code{FALSE} for
+tiles that were skipped.
+\item \code{input_slots}: the tile folders that supply ConScape's
+\code{target_qualities}, \code{source_qualities}, and \code{affinities}.
 }
 
-This object is intended to be passed directly to \code{\link[=run_conscape]{run_conscape()}}.
+\strong{How to read the output.} Printing the object reports the number of
+tiles, \code{landmark}, the effective \code{tile_trim}, and the tile folder.
+\code{summary()} adds the number of skipped tiles and the subfolder paths.
+Compare \code{tile_d} and \code{tile_trim} with the values you requested to see
+how much rounding changed them. In \code{tile_diagnostics}, compare
+\code{n_positive_target} with
+\code{n_positive_output_target}: under \code{"center"} mode the second count is
+smaller, and that reduction is the source of the time saved.
+\code{\link[=conscape_efficiency_assessment]{conscape_efficiency_assessment()}} summarizes these counts across designs.
 }
 \description{
-Convenience wrapper that (i) checks that all input rasters are compatible,
-(ii) designs a landmark-aligned tiling scheme with \code{make_tiles()}, (iii)
-applies the same tiling to the target, source, and movement rasters, and
-(iv) writes a binary mask that is used later by
-\code{\link[=run_conscape]{run_conscape()}} and \code{\link[=mosaic_conscape]{mosaic_conscape()}}.
+\code{conscape_prep()} is the step between designing tiles and running ConScape.
+It:
+\enumerate{
+\item checks that the target, source, and movement rasters share one grid;
+\item divides the landscape into tiles whose edges fall on the
+coarse-graining grid;
+\item crops every raster to the same buffered tiles and writes each tile as an
+ESRI ASCII (\code{.asc}) file; and
+\item writes a habitat mask that \code{\link[=run_conscape]{run_conscape()}} and \code{\link[=mosaic_conscape]{mosaic_conscape()}} use
+when they reassemble the outputs.
 }
-\details{
-All three rasters (\code{r_target}, \code{r_mov}, \code{r_src}) must be single-layer rasters
-with identical extent, resolution, and CRS. The ASCII backend requires
-square cells. These conditions are checked before any output is removed.
 
-The argument names mirror the original ConScapeRtools workflow, while the
-returned \code{input_slots} element records the equivalent ConScape slots:
-\code{r_target} becomes \code{target_qualities}, \code{r_src} becomes \code{source_qualities},
-and \code{r_mov} becomes the affinity/permeability layer used to construct graph
-\code{affinities}. If your input layer is a resistance or cost surface, transform
-it to an affinity surface before calling \code{conscape_prep()}.
-
-A binary mask (\code{mask.asc}) is written to \code{file.path(asc_dir, "mask")} and
-contains 1 for cells with \code{r_target >= target_threshold} and 0 otherwise.
-This mask is used later to restrict the mosaicked ConScape outputs to the
-potentially occupiable landscape.
-This is a reporting mask: outputs outside eligible target habitat are
-hidden even when those cells have positive source quality. For unmasked
-source-cell outputs, use \code{run_conscape(mosaic = FALSE)} and mosaic manually
-without this mask.
-
-Because \code{clear_dir = TRUE} removes everything inside \code{asc_dir}, keep run
-outputs and durable R or data objects in separate sibling directories, not
-inside the tile directory.
-
-Tiles are designed once internally using \code{make_tiles()} based on the thresholded target
-raster, and the same tile geometry is then applied internally to all layers via the
-matched tile writer. Tile sizes and overlaps are expressed in cell units and
-rounded so that both tile width and overlap are multiples of \code{landmark},
-which ensures that ConScape's coarse–grained "landmarks" fall on a common
-grid when tiles are reassembled.
+Pass the returned object straight to \code{\link[=run_conscape]{run_conscape()}}.
 }
+\section{Input requirements}{
+\code{r_target}, \code{r_mov}, and \code{r_src} must be single-layer rasters with the same
+extent, resolution, and coordinate reference system. The ASCII files that
+ConScape reads require square cells. These checks run before anything in
+\code{asc_dir} is removed.
+
+The argument names follow the original ConScapeRtools workflow. The
+returned \code{input_slots} element records the matching ConScape names:
+\code{r_target} supplies \code{target_qualities}, \code{r_src} supplies
+\code{source_qualities}, and \code{r_mov} supplies the \code{affinities} used to build the
+movement graph. See \code{\link[=conscape_api_slots]{conscape_api_slots()}} for the full mapping.
+}
+
+\section{How tiles are built}{
+Tiles are designed once from the thresholded target raster, and the same
+geometry is applied to all three rasters. Each tile center is
+\code{ceiling(tile_d / res)} cells wide, rounded up to a multiple of \code{landmark}
+(and never narrower than \code{landmark}). Each buffer is
+\code{ceiling(tile_trim / res)} cells wide, raised to at least
+\code{floor(landmark / 2)}, and then rounded up to a multiple of \code{landmark}. A
+buffered tile is therefore the center width plus twice the buffer width.
+Tiles at the raster edge are padded with \code{NA} cells. A tile is written only
+when it has finite source and movement cells and at least one usable
+target (a positive center target under \code{"center"}, or any finite target
+under \code{"full"}).
+}
+
+\section{The habitat mask}{
+\code{mask.asc}, written to \code{file.path(asc_dir, "mask")}, holds 1 where
+\code{r_target >= target_threshold} and 0 elsewhere, including \code{NA} target
+cells. When \code{\link[=run_conscape]{run_conscape()}} reassembles the tiles, it sets every cell
+where the mask is 0 to \code{NA}, even cells with positive source quality. To
+report those cells, call \code{run_conscape(mosaic = FALSE)} and reassemble the
+tiles with \code{\link[=mosaic_conscape]{mosaic_conscape()}} without a mask.
+
+Because \code{clear_dir = TRUE} deletes everything inside \code{asc_dir}, store run
+outputs and other files in sibling folders rather than inside it.
+}
+
 \examples{
+# A tiny landscape that runs in a fraction of a second.
 target <- terra::rast(nrows = 4, ncols = 4, xmin = 0, xmax = 4,
                       ymin = 0, ymax = 4)
 terra::values(target) <- 1
@@ -187,6 +221,7 @@ prep_example <- conscape_prep(
   progress = FALSE
 )
 prep_example
+summary(prep_example)
 
 \dontrun{
 library(ConScapeRtools)
@@ -231,7 +266,11 @@ cs_res <- run_conscape(conscape_prep  = prep,
 
 }
 \seealso{
-\code{\link[=run_conscape]{run_conscape()}}, \code{\link[=mosaic_conscape]{mosaic_conscape()}}
+\code{\link[=tile_design]{tile_design()}} and \code{\link[=window_design]{window_design()}} for choosing \code{tile_d} and
+\code{tile_trim}; \code{\link[=run_conscape]{run_conscape()}} for the next step; \code{\link[=mosaic_conscape]{mosaic_conscape()}} for
+manual reassembly; \code{\link[=conscape_efficiency_assessment]{conscape_efficiency_assessment()}} for comparing
+designs. The tiling workflow is explained in
+\code{vignette("v02-tile-design", package = "ConScapeRtools")}.
 }
 \author{
 Bill Peterman

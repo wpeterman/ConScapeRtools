@@ -1,3 +1,34 @@
+ConScapeRtools 0.4.35
+---------
+* Replaced the two vignettes with a numbered series: 01 getting started,
+  02 tile design, 03 validation and scaling up, and 04 sensitivity and
+  criticality. Each ends with a quick reference and links to the others.
+* Rewrote the help pages to explain every input and returned element in
+  plain language, and added a glossary topic (?"ConScapeRtools-glossary").
+* Corrected help text that misdescribed behavior: reassembled maps are NA
+  outside the habitat mask, NA_val has no effect, stop_julia = TRUE stops any
+  running Julia session, and failed tiles stop serial and R-parallel runs but
+  are recorded and skipped by threaded and distributed runs.
+* Reworded the tile validation message of conscape_prep(), the window-count
+  labels printed and summarized for window_design(), and the disabled
+  development-backend error. Numerical results are unchanged.
+* Added a README.
+* Fixed the conversion of map distances to cells in tile_design(),
+  window_design(), and conscape_prep(). A width that is an exact multiple of
+  the cell size could divide to slightly more than a whole number in floating
+  point and gain a cell, which landmark alignment could then round up to a
+  whole extra block (a 20-cell tile became 30 cells at a resolution of
+  463.312716528 with landmark = 10). Widths more than about 1e-8 cells above
+  a whole number still round up as before.
+* Untiled run_conscape() results are now stored in a temporary GeoTIFF for
+  the session instead of pointing at the .asc files in out_dir, so a later
+  run that clears out_dir no longer removes the data behind an earlier
+  result. Values are unchanged.
+* A tile whose positive target cells all have zero affinity is now skipped
+  with empty outputs, like a tile without targets, instead of failing with
+  "No retained target nodes". The Julia check now counts only targets on
+  cells that remain in the graph after pruning.
+
 ConScapeRtools 0.4.34
 ---------
 * Reused Julia work arrays and graph factorizations across target blocks.

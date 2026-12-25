@@ -1,34 +1,44 @@
-#' Inspect ConScape API slot names
+#' Map ConScapeRtools arguments to ConScape slots
 #'
 #' @description
-#' Returns a crosswalk between the R-facing argument names used in this package
-#' and the Julia-side ConScape slots and functions they populate. Useful for
-#' understanding how ConScapeRtools parameters map to the underlying ConScape
-#' model.
+#' Returns a lookup table that links each argument of [run_conscape()] and
+#' [conscape_prep()] to the part of the ConScape model it fills in Julia. Use
+#' it to translate between this package's argument names and the names used
+#' in the ConScape documentation and papers.
 #'
 #' @details
-#' ConScapeRtools uses ConScape-aligned argument names as the primary interface:
-#' `target_qualities`, `source_qualities`, `affinities`, and `distance_scale`
-#' in [run_conscape()], and `r_target`, `r_src`, `r_mov` in [conscape_prep()].
-#' The legacy names (`hab_target`, `hab_src`, `mov_prob`, and `exp_d`) are
-#' retained as deprecated aliases for backwards compatibility.
+#' ConScapeRtools follows ConScape's vocabulary. [run_conscape()] takes
+#' `target_qualities`, `source_qualities`, `affinities`, and `distance_scale`,
+#' and [conscape_prep()] takes the matching rasters as `r_target`, `r_src`,
+#' and `r_mov`. The older names `hab_target`, `hab_src`, `mov_prob`, and
+#' `exp_d` still work as deprecated aliases.
 #'
-#' In ConScape terminology, habitat rasters supply source and target qualities,
-#' while the movement raster is an affinity/permeability surface that is
-#' converted into a sparse graph adjacency matrix. Connected habitat and both
-#' node betweenness measures can use target blocks. See [run_conscape()] for
-#' the combinations that require a full `GridRSP`. Movement costs are derived
-#' from affinities via a named transformation (e.g., `"minuslog"`) or a custom
-#' Julia lambda string.
+#' In ConScape, the habitat rasters supply source and target qualities, and the
+#' movement raster supplies affinities, which Julia converts into a sparse
+#' graph of moves between neighboring cells. Movement costs come from the
+#' affinities through a named transformation such as `"minuslog"` or through a
+#' custom Julia function. Connected habitat and both betweenness measures are
+#' computed in blocks of targets. See [run_conscape()] for the requests that
+#' need a full `GridRSP` matrix instead.
 #'
-#' @return A data frame with one row per ConScape slot, and columns `slot`
-#'   (ConScape name), `run_conscape` (R argument in [run_conscape()]),
-#'   `conscape_prep` (R argument in [conscape_prep()]), and `julia` (Julia
-#'   expression populated by the slot).
-#' @seealso [run_conscape()], [conscape_prep()], [conscape_sensitivity()]
+#' **How to read the table:** each row is one ConScape concept. Read across to
+#' find the argument that sets it in [run_conscape()], the argument that sets
+#' it in [conscape_prep()] (or a note that only [run_conscape()] sets it), and
+#' the Julia object or function that receives the value.
+#'
+#' @return A data frame with one row per ConScape slot and four character
+#'   columns:
+#'   * `slot`: the ConScape name of the model component.
+#'   * `run_conscape`: the [run_conscape()] argument that sets it, with any
+#'     deprecated alias in parentheses.
+#'   * `conscape_prep`: the [conscape_prep()] argument that sets it, or a note
+#'     that the value is supplied to [run_conscape()] instead.
+#'   * `julia`: the Julia expression or function that receives the value.
+#' @seealso [run_conscape()], [conscape_prep()], [conscape_sensitivity()], and
+#'   [ConScapeRtools-glossary] for definitions of each slot.
 #' @examples
 #' slots <- conscape_api_slots()
-#' slots[, c("slot", "run_conscape")]
+#' slots[, c("slot", "run_conscape", "conscape_prep")]
 #' @export
 conscape_api_slots <- function() {
   data.frame(
@@ -84,101 +94,154 @@ conscape_api_slots <- function() {
   )
 }
 
-#' Configure ConScape sensitivity outputs
+#' Specify sensitivity and elasticity outputs
 #'
 #' @description
-#' Creates a sensitivity specification for [run_conscape()]. Analytical
-#' sensitivity is available when the installed Julia ConScape package provides
-#' `ConScape.sensitivity`, currently on the ConScape `sensitivity` branch or a
-#' future release containing that function. Install that build once per machine
-#' with [conscape_sensitivity_setup()]; the default registered ConScape package
-#' does not include these functions.
+#' Creates a sensitivity specification for the `sensitivity` argument of
+#' [run_conscape()]. A sensitivity surface shows, cell by cell, how much a
+#' landscape-wide connectivity summary would change if habitat quality,
+#' movement affinity, or movement cost changed at that cell. Use these maps to
+#' find where restoration or degradation would matter most for connectivity.
+#'
+#' Sensitivity needs a ConScape build that provides `ConScape.sensitivity`.
+#' That build lives on the ConScape `sensitivity` branch and is not part of the
+#' registered release. Install it once per machine with
+#' [conscape_sensitivity_setup()].
 #'
 #' @details
-#' Sensitivity analysis asks how a landscape-level connectivity summary changes
-#' when a local component of the landscape is perturbed. The `wrt` argument
-#' controls which component is perturbed:
+#' # What is perturbed
 #'
-#' * `"Q"` evaluates sensitivity to habitat quality.
-#' * `"A"` evaluates sensitivity to affinities/permeability.
-#' * `"C"` evaluates sensitivity to movement costs.
-#' * `"A&C=f(A)"` evaluates the linked case where changing affinity also changes
-#'   cost through the chosen cost transformation.
-#' * `"C&A=f(C)"` evaluates the reverse linked case.
+#' The `wrt` ("with respect to") argument names the local quantity that
+#' changes:
 #'
-#' The default `unitless = TRUE` returns elasticities: sensitivities scaled by
-#' the value of the perturbed quantity. These are usually easier to compare
-#' across habitat-quality and movement surfaces because they describe response
-#' to proportional change. Set `unitless = FALSE` for raw unit-change
-#' sensitivities.
+#' * `"Q"`: habitat quality at the cell.
+#' * `"A"`: the affinities of the cell's graph edges, holding costs fixed.
+#' * `"C"`: the costs of the cell's graph edges, holding affinities fixed.
+#' * `"A&C=f(A)"`: affinity, with cost following through the chosen
+#'   `cost_function` of [run_conscape()]. Because costs are derived from
+#'   affinities, this linked form usually matches how a real change in
+#'   permeability would act.
+#' * `"C&A=f(C)"`: cost, with affinity following through the inverse of the
+#'   cost function.
 #'
-#' For tiled workflows, sensitivity is computed independently within each tile
-#' and then mosaicked by [run_conscape()]. Two preconditions apply:
+#' Each requested value becomes one output layer, named by its form and
+#' target: for example `elasticity_quality` for `"Q"` and
+#' `elasticity_affinity_cost_linked` for `"A&C=f(A)"`. With
+#' `unitless = FALSE` the prefix is `sensitivity_` instead of `elasticity_`.
+#' The other names end in `affinity`, `cost`, and `cost_affinity_linked`.
 #'
-#' 1. The [conscape_prep()] object must be built with
-#'    `target_mode = "full"`. The new default `target_mode = "center"`
-#'    (which fcon / btwn rely on) sets per-tile target qualities to a
-#'    strict subset of source qualities; ConScape's sensitivity API
-#'    assumes target equals source per cell, which is violated inside
-#'    every center-mode tile. [run_conscape()] refuses the combination
-#'    and tells you to recreate the prep with `target_mode = "full"`.
-#' 2. Build the prep with `landmark = 1L` so that coarse graining does
-#'    not alter target qualities.
+#' # How to read sensitivity and elasticity
 #'
-#' Even with both preconditions satisfied, tiled sensitivity is a
-#' tile-local approximation to landscape-level sensitivity. Each tile
-#' computes the derivative of its own per-tile landscape summary, not
-#' the global one, and [run_conscape()] mean-mosaics overlapping
-#' per-tile estimates. Assess how error changes as the buffer grows; see
-#' `tests/testthat/test-sensitivity-convergence.R` for a reproducible
-#' convergence sweep. Use `landscape_measure = "sum"` for the most
-#' defensible tiled estimator. `landscape_measure = "eigenanalysis"`
-#' is available through ConScape but should be interpreted cautiously
-#' because eigenvalue summaries are intrinsically global. For strict
-#' correctness, run sensitivity untiled when the landscape fits in a
-#' single graph.
+#' A sensitivity is the derivative of the landscape summary with respect to
+#' the perturbed quantity at one cell, in summary units per unit of that
+#' quantity. With the default `unitless = TRUE`, ConScape multiplies each
+#' derivative by the current value of the perturbed quantity at the cell. The
+#' result, an elasticity, is the response to a proportional change: raising
+#' the quantity at a cell by 1 percent changes the landscape summary by about
+#' 0.01 times the cell's elasticity, in the summary's own units. Elasticities
+#' put quality, affinity, and cost on a common footing, so their maps can be
+#' compared directly. Positive values mark cells where an increase would add
+#' connectivity, and negative values mark cells where it would remove some.
+#' A high value does not mean a cell is well connected now. It means the
+#' landscape summary responds strongly to change there.
 #'
-#' The current ConScape branch supports analytical movement and cost
-#' derivatives for `"expected_cost"`, and for `"survival_probability"` or
-#' `"power_mean_proximity"` at `theta = 1`. Analytical survival probability
-#' also requires `theta = 1` for quality. Analytical linked derivatives use
-#' `"minuslog"` or, for `"A&C=f(A)"` only, `"inverse"`. Use
-#' `method = "simulation"` for other connectivity settings, for reverse
-#' linkage with inverse costs, or to change the proximity diagonal in
-#' quality sensitivity or eigenanalysis. Simulation perturbs individual
-#' nodes or edges and can require many solves. Both methods require a named
-#' cost transformation for linked derivatives. Reverse linkage excludes
-#' the odds transformations because their upstream inverses do not recover
-#' the original affinities.
+#' `landscape_measure` chooses the summary. `"sum"` adds up the landscape
+#' matrix, which is the total connected habitat over all source cells.
+#' `"eigenanalysis"` uses its dominant eigenvalue, a summary related to
+#' metapopulation capacity. Eigenvalue summaries depend on the whole
+#' landscape, so they are hard to approximate with tiles.
 #'
-#' @param wrt Character vector describing the local perturbation target.
-#'   Supported values are `"Q"` (habitat quality), `"A"` (affinity),
-#'   `"C"` (cost), `"A&C=f(A)"` (linked affinity-to-cost change), and
-#'   `"C&A=f(C)"` (linked cost-to-affinity change).
-#' @param landscape_measure Summary of the landscape matrix: `"sum"` or
-#'   `"eigenanalysis"`.
-#' @param unitless Logical. If `TRUE`, return proportional sensitivities
-#'   (elasticities). If `FALSE`, return raw unit-change sensitivities.
-#' @param method `"analytical"` uses `ConScape.sensitivity`; `"simulation"`
-#'   uses `ConScape.sensitivity_simulation`.
-#' @param one_out_of Integer subsampling interval used only for simulation.
-#' @param diagvalue Optional diagonal value passed to ConScape. Use `NULL` for
-#'   ConScape's default.
+#' # Analytical or simulated derivatives
+#'
+#' The analytical method on the current sensitivity branch supports affinity
+#' and cost derivatives with `connectivity_function = "expected_cost"`, or with
+#' `"survival_probability"` or `"power_mean_proximity"` when `theta = 1`.
+#' Analytical quality sensitivity with survival probability also needs
+#' `theta = 1`. Analytical linked derivatives need `cost_function =
+#' "minuslog"`, or `"inverse"` for `"A&C=f(A)"` only. Use
+#' `method = "simulation"` for other connectivity settings, for the reverse
+#' link with inverse costs, or to apply a custom proximity diagonal to quality
+#' sensitivity or eigenanalysis. Simulation perturbs nodes or edges one at a
+#' time and can need many graph solves, so try it on a small crop first.
+#' Linked derivatives always need a named cost function, and the reverse link
+#' cannot use the odds transformations because their inverses do not recover
+#' the original affinities. [run_conscape()] checks these combinations before
+#' it removes any output.
+#'
+#' # Tiled sensitivity
+#'
+#' With tiles, each tile computes the derivative of its own landscape
+#' summary. [run_conscape()] trims the buffer from each tile before combining
+#' them, so each cell takes the estimate from the tile whose center contains
+#' it. Two preconditions apply:
+#'
+#' 1. Build the [conscape_prep()] object with `target_mode = "full"`. Center
+#'    mode restricts each tile's targets to its center cells, which breaks
+#'    ConScape's requirement that target quality equals source quality.
+#'    [run_conscape()] refuses a center-mode prep when sensitivity is
+#'    requested.
+#' 2. Build the prep with `landmark = 1L`, so coarse graining leaves target
+#'    quality equal to source quality.
+#'
+#' Even with both preconditions met, tiled sensitivity approximates the
+#' landscape-level derivative. Use `landscape_measure = "sum"`, compare
+#' results as the buffer grows, and run untiled when the landscape fits in a
+#' single graph. `vignette("v04-sensitivity", package = "ConScapeRtools")`
+#' walks through untiled and tiled sensitivity runs.
+#'
+#' @param wrt Character vector naming the perturbed quantities: any of `"Q"`
+#'   (habitat quality), `"A"` (affinity), `"C"` (cost), `"A&C=f(A)"`
+#'   (affinity with linked cost), and `"C&A=f(C)"` (cost with linked
+#'   affinity). Duplicates are dropped. Default `c("Q", "A&C=f(A)")`, one
+#'   habitat-quality layer and one linked-permeability layer.
+#' @param landscape_measure Character string naming the landscape summary
+#'   that is differentiated: `"sum"` (default), the total of the landscape
+#'   matrix, or `"eigenanalysis"`, its dominant eigenvalue. Prefer `"sum"`
+#'   for tiled runs.
+#' @param unitless Logical. If `TRUE` (default), return elasticities, the
+#'   response to a proportional change at each cell. If `FALSE`, return raw
+#'   sensitivities, the response to a one-unit change.
+#' @param method Character string. `"analytical"` (default) uses
+#'   `ConScape.sensitivity` and computes exact derivatives in one pass.
+#'   `"simulation"` uses `ConScape.sensitivity_simulation`, which perturbs
+#'   nodes or edges one at a time. Simulation supports more settings but can
+#'   be much slower.
+#' @param one_out_of Positive integer. Simulation only: perturb one of every
+#'   `one_out_of` nodes or edges to save time. Default `1L` perturbs all of
+#'   them.
+#' @param diagvalue Optional single number for the diagonal of the proximity
+#'   matrix, the proximity of each cell to itself. `NULL` (default) keeps
+#'   ConScape's diagonal. Analytical quality sensitivity and eigenanalysis
+#'   ignore custom values, so use `method = "simulation"` when you need one.
 #' @param target_equal_source Logical passed to ConScape. The current
-#'   sensitivity implementation requires `TRUE`. The runner also checks
-#'   the retained qualities for equality after masking and thresholding.
-#' @param require_landmark_one Logical. If `TRUE` (default),
-#'   [run_conscape()] requires `landmark = 1L` for sensitivity runs so that
-#'   ConScape's target qualities are not changed by coarse graining.
+#'   sensitivity implementation requires `TRUE` (default). [run_conscape()]
+#'   also checks that the retained source and target qualities agree after
+#'   masking and thresholding.
+#' @param require_landmark_one Logical. If `TRUE` (default), [run_conscape()]
+#'   requires `landmark = 1L` for sensitivity runs, so coarse graining cannot
+#'   change target quality.
 #'
-#' @return An object of class `"ConScapeSensitivitySpec"`.
+#' @return An object of class `"ConScapeSensitivitySpec"`, a list with one
+#'   element per argument after validation: `wrt` (unique values),
+#'   `landscape_measure`, `unitless`, `method`, `one_out_of` (as an integer),
+#'   `diagvalue`, `target_equal_source`, and `require_landmark_one`. Pass it
+#'   to the `sensitivity` argument of [run_conscape()]. Its `print()` and
+#'   `summary()` methods ([conscape_s3_methods]) list the settings.
+#' @references
+#' Kivimäki, I., Van Moorter, B., and Saerens, M. (2024). Sensitivity to
+#' network perturbations in the randomized shortest paths framework: theory
+#' and applications in ecological connectivity. *Journal of Physics:
+#' Complexity*. \doi{10.1088/2632-072X/ad4841}
+#' @seealso [run_conscape()], [conscape_sensitivity_setup()], and
+#'   `vignette("v04-sensitivity", package = "ConScapeRtools")`.
 #' @examples
-#' sens <- conscape_sensitivity(wrt = c("Q", "A&C=f(A)"))
-#' sens$wrt
-#' sens$unitless
+#' # Default: elasticities for habitat quality and linked permeability
+#' sens <- conscape_sensitivity()
+#' sens
 #'
+#' # Raw (per-unit) sensitivity to affinity alone
 #' raw_sens <- conscape_sensitivity(wrt = "A", unitless = FALSE)
-#' raw_sens$unitless
+#' summary(raw_sens)
 #' @export
 conscape_sensitivity <- function(wrt = c("Q", "A&C=f(A)"),
                                  landscape_measure = c("sum", "eigenanalysis"),

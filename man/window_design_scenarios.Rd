@@ -81,6 +81,12 @@ below the target.
 
 The companion \code{print} method adds a short header explaining the
 columns and highlights the recommended scenario when one is flagged.
+
+\strong{How to read the output.} Read down the rows: smaller centers lower
+\code{ram_per_window_gb} but raise \code{overlap_area_factor} and
+\code{expected_windows}, so more of the work is repeated buffer. Prefer the
+largest center that fits your memory budget, then time one representative
+tile before committing to a full run.
 }
 \description{
 After you have a calibrated tile or window design from \code{\link[=tile_design]{tile_design()}} or
@@ -98,9 +104,10 @@ The memory proxy counts one dense double-precision matrix of size
 estimate or upper bound. ConScape also needs sparse factorizations and
 several dense work arrays; parallel processes have separate runtime costs.
 Benchmark a representative tile and leave memory for these allocations.
-The default expected-cost metrics now solve target columns in blocks of
-at most 128. The reported full-matrix proxy is retained for comparison and
-for other metrics, not a prediction of the default streaming solver's RAM.
+The default metrics solve target columns in blocks of at most 128 (see
+\code{\link[=run_conscape]{run_conscape()}}), so the full-matrix proxy overstates their storage. It
+remains useful for comparing designs and for metrics that can need full
+matrices, such as criticality and sensitivity.
 
 Smaller centers reduce the number of target columns per solve but increase
 the number of graph factorizations. The workload proxy does not model this
@@ -122,8 +129,8 @@ library(ConScapeRtools)
 r <- terra::rast(system.file("extdata", "suitability.asc",
                              package = "ConScapeRtools"))
 
-# Start from a known window design (here: a small synthetic example so
-# the call does not need Julia).
+# Start from a window design. window_design() is pure R, so this example
+# does not need Julia.
 wd <- window_design(
   r        = r,
   tile_d   = 5400,
@@ -147,7 +154,8 @@ window_design_scenarios(
 }
 \seealso{
 \code{\link[=tile_design]{tile_design()}}, \code{\link[=window_design]{window_design()}}, \code{\link[=conscape_prep]{conscape_prep()}},
-\code{\link[=run_conscape]{run_conscape()}}
+\code{\link[=conscape_efficiency_assessment]{conscape_efficiency_assessment()}}, \code{\link[=run_conscape]{run_conscape()}}, and
+\code{vignette("v02-tile-design", package = "ConScapeRtools")}.
 }
 \author{
 Bill Peterman

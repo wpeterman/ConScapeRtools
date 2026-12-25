@@ -98,7 +98,7 @@ run_conscape_dev_backend <- function(conscape_prep,
     "backend = \"conscape_dev\" is disabled in this release because the audited ",
     "upstream revision fails in solve(). Use backend = \"classic\" with ",
     "conscape_prep(centersize = ..., buffer = ...) instead. ",
-    "See vignette('Tiled_ConScape_Validation_and_Performance').",
+    "See vignette('v03-validation-performance', package = 'ConScapeRtools').",
     call. = FALSE
   )
   if (dir.exists(out_dir)) {

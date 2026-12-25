@@ -688,3 +688,40 @@ test_that("run_conscape rejects sensitivity with center-mode prep (Fix 1)", {
     "target_mode = \"center\""
   )
 })
+
+test_that("untiled results do not depend on files in out_dir", {
+  mock_julia()
+  testthat::local_mocked_bindings(
+    juliaCall = function(name, src_dir, mov_dir, target_dir, out_dir,
+                         r_target, r_source, r_res, landmark, theta, exp_d, NA_val, iter, ...) {
+      write_fake_conscape_outputs(out_dir, file.path(target_dir, r_target), iter)
+    },
+    .package = "ConScapeRtools"
+  )
+
+  run_dir <- file.path(tempdir(), "run-single-independent")
+  r <- make_test_raster(n = 6, vals = 1, crs = "EPSG:4326")
+  # With the default tile_trim = 0, terra::crop() keeps the full extent, the
+  # case in which the layers stayed linked to the .asc files in out_dir.
+  first <- run_conscape(out_dir = run_dir, hab_target = r, hab_src = r,
+                        mov_prob = r, landmark = 3L, jl_home = "C:/Julia/bin")
+  first_values <- terra::values(first)
+
+  # No file behind the returned raster may sit inside out_dir.
+  backing <- terra::sources(first)
+  backing <- backing[nzchar(backing)]
+  run_root <- normalizePath(run_dir, winslash = "/")
+  expect_false(any(startsWith(
+    normalizePath(backing, winslash = "/", mustWork = FALSE), run_root
+  )))
+
+  # A second run into the same folder clears it, and the first result must
+  # keep its values, names, and diagnostics.
+  second <- run_conscape(out_dir = run_dir, hab_target = r, hab_src = r,
+                         mov_prob = r, landmark = 3L, jl_home = "C:/Julia/bin")
+  expect_s4_class(second, "SpatRaster")
+  expect_identical(terra::values(first), first_values)
+  expect_equal(names(first), c("btwn", "fcon"))
+  expect_equal(first_values[, "fcon"], seq_len(36) * 2)
+  expect_false(is.null(attr(first, "ConScapeRtools_diagnostics")))
+})

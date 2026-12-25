@@ -1,0 +1,454 @@
+---
+title: "02. Design tiles and choose parameters"
+author: "Bill Peterman"
+output:
+  rmarkdown::html_vignette:
+    number_sections: true
+    toc: true
+vignette: >
+  %\VignetteIndexEntry{02. Design tiles and choose parameters}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+# Draw raster maps with 32 colors rather than terra's default 100.
+options(terra.pal = terra::map.pal("viridis", 32))
+library(ConScapeRtools)
+library(terra)
+
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment  = "#>",
+  fig.width  = 6.5,
+  fig.height = 4.25,
+  warning  = FALSE,
+  message  = FALSE
+)
+
+# tile_design() needs Julia, so its call is shown with eval = FALSE and its
+# recorded result is loaded from the package. Every other step runs live.
+```
+
+# What this vignette covers
+
+A tiled ConScape analysis rests on a handful of choices: how random movement
+is (`theta`), how fast connectivity decays with movement cost
+(`distance_scale`), how large each tile's center and buffer are, how much to
+coarse grain the targets (`landmark`), and how each tile's problem is posed
+(`target_mode`). This vignette explains what each choice does, how
+`tile_design()` turns a biological distance into numbers, and how to compare
+designs before you start Julia.
+
+It assumes you have read
+`vignette("v01-getting-started", package = "ConScapeRtools")`.
+
+```{r load-data}
+habitat  <- rast(system.file("extdata", "suitability.asc",
+                             package = "ConScapeRtools"))
+affinity <- rast(system.file("extdata", "affinity.asc",
+                             package = "ConScapeRtools"))
+```
+
+# How tiling changes the problem
+
+## What ConScape solves
+
+ConScape turns the affinity raster into a graph in which each cell is a node
+linked to its eight neighbors. In the randomized shortest-path model, an
+individual walking from a source cell to a target cell considers every path
+and favors cheaper ones. For each target, ConScape solves one column of the
+linear system `Z = (I - W) \ I_target`, where `W` holds the movement
+probabilities, already discounted by cost and `theta`, and `I_target` picks
+out the target cells. The work therefore grows with the number of cells in
+the graph times the number of targets. On a large raster, both are large.
+
+## Centers and buffers
+
+ConScapeRtools divides the landscape into tiles. Each tile has a **center**,
+which the tiles share out without overlap, and a **buffer** of extra
+landscape on every side. Under the default `target_mode = "center"`:
+
+* only the center cells act as targets in a tile;
+* source qualities and affinities are kept across the whole buffered tile,
+  so movement from the buffer toward the center is counted; and
+* every cell is a target in exactly one tile, so the tile outputs are added
+  together when the tiles are reassembled.
+
+The map below shows one tile on a 40 by 40 cell corner of the example
+landscape. The inner square is the center and the outer square is the
+buffered area that ConScape solves.
+
+```{r tile-schematic, fig.height = 4.5}
+demo_extent <- ext(
+  xmin(habitat), xmin(habitat) + 40 * res(habitat)[1],
+  ymax(habitat) - 40 * res(habitat)[2], ymax(habitat)
+)
+habitat_demo  <- crop(habitat,  demo_extent, snap = "near")
+affinity_demo <- crop(affinity, demo_extent, snap = "near")
+
+prep_demo <- conscape_prep(
+  tile_d = 5400, tile_trim = 1350, landmark = 5L,
+  asc_dir = file.path(tempdir(), "v02_center"),
+  r_target = habitat_demo, r_src = habitat_demo, r_mov = affinity_demo,
+  clear_dir = TRUE, progress = FALSE
+)
+
+# Tile 4 is the lower right tile. Its buffered area extends tile_trim
+# beyond the center on every side.
+center   <- prep_demo$cs_tiles[4]
+buffered <- ext(center) + prep_demo$tile_trim
+
+plot(habitat_demo, main = "One tile: center and buffer")
+lines(prep_demo$cs_tiles, lty = 3)
+lines(as.polygons(buffered), lwd = 2, col = "orange")
+lines(center, lwd = 3)
+```
+
+**How to read this map:** the dotted lines divide the crop into four tile
+centers of 20 by 20 cells. For the lower right tile, ConScape solves the
+area inside the orange square: the center plus a 5-cell buffer. Only the 400
+center cells inside the thick black square are targets. Paths from the
+buffer cells into the center are counted, and their contributions to the
+buffer cells are added to the values from the neighboring tiles.
+
+## Why the sum recovers the untiled answer
+
+Connected habitat at a cell `i` is a sum over every target `j` of
+`q_source(i) * proximity(i, j) * q_target(j)`. With center targets, each
+target `j` belongs to exactly one tile, so its contribution to cell `i` is
+computed once, in that tile, provided `i` lies inside the tile's buffered
+area. Adding the tiles therefore rebuilds the full sum, except for pairs in
+which `i` lies outside the buffer of the tile that holds `j`. The missing
+pairs are the **truncation error**. A wider buffer leaves fewer pairs out,
+but it also repeats more landscape in every tile. Betweenness is built from
+the same source and target pairs, so the same argument applies.
+
+## The alternative: full targets
+
+With `target_mode = "full"`, every cell of a buffered tile is a target. Each
+tile then produces a complete local surface, and the buffer is trimmed
+before the tile centers are combined. Targets outside a tile's buffer are
+missing from that tile's estimate, so this mode is also an approximation,
+and its error can be positive or negative.
+
+| | `target_mode = "center"` (default) | `target_mode = "full"` |
+|:--|:--|:--|
+| Targets in each tile | Center cells only | Every buffered cell |
+| How tiles are combined | Added together, buffers included | Buffers trimmed, centers kept |
+| Work per tile | Smaller, fewer targets | Larger, all buffered targets |
+| Connected habitat and betweenness | Yes | Yes |
+| Sensitivity and criticality | No | Yes, as tile-local estimates |
+
+`run_conscape()` reads the mode from the prep object and picks the matching
+reassembly method for each output layer.
+
+# The parameters at a glance
+
+| Parameter | Set in | What it controls | Units | Default | Raising it |
+|:--|:--|:--|:--|:--|:--|
+| `max_d` | `tile_design()` | Movement distance at which proximity reaches `calibration_threshold` | Map units | Required | Raises `distance_scale` and widens the buffer |
+| `theta` | `tile_design()`, `run_conscape()` | How strongly paths favor low cost | None | 0.1 in `tile_design()`, 0.01 in `run_conscape()` | Makes movement more directed |
+| `distance_scale` | `run_conscape()` | How fast proximity decays with expected cost | Cost units | 150 | Lets distant habitat count more |
+| `calibration_threshold` | `tile_design()` | Proximity at `max_d` | Proportion | 0.025 | Slows the calibrated decay |
+| `trim_threshold` | `tile_design()` | Proximity at the buffer edge | Proportion | 0.01 | Narrows the buffer |
+| `tile_d`, `centersize` | `conscape_prep()` | Tile center width | Map units, cells | From `tile_design()` | Fewer, larger tiles |
+| `tile_trim`, `buffer` | `conscape_prep()` | Buffer width | Map units, cells | From `tile_design()` | Less truncation, more repeated work |
+| `landmark` | All three | Coarse-graining window | Cells | 10 | Fewer targets, coarser result |
+| `target_mode` | `conscape_prep()` | Which cells are targets | None | `"auto"` (center) | Not applicable |
+
+Two defaults deserve a warning. `run_conscape()` defaults to `theta = 0.01`
+while `tile_design()` defaults to `theta = 0.1`, and `distance_scale = 150`
+is not calibrated to any landscape. Always pass `td$theta` and
+`td$distance_scale` from your own calibration to `run_conscape()`.
+
+# Calibrate distances with `tile_design()`
+
+## The calibration
+
+`tile_design()` answers one question: what `distance_scale` makes proximity
+fall to `calibration_threshold` at `max_d` in ideal habitat? It builds a
+square landscape filled with the highest affinity in `r_mov`, runs ConScape
+from the center cell, and solves for `distance_scale` exactly from the
+expected cost at `max_d`. It then finds the distance at which proximity
+falls below `trim_threshold` and uses it as the buffer.
+
+```{r tile-design, eval = FALSE}
+td <- tile_design(
+  r_mov          = affinity,
+  r_target       = habitat,
+  max_d          = 1200,    # meters
+  theta          = 0.1,
+  jl_home        = jl_home,
+  trim_threshold = 0.05,
+  overlap_area_factor = 2,  # buffered area about twice the center area
+  landmark       = 5L
+)
+```
+
+The recorded result of that call:
+
+```{r recorded-calibration}
+td <- readRDS(system.file("extdata", "validation", "calibration.rds",
+                          package = "ConScapeRtools"))
+summary(td)
+```
+
+**How to read the output:**
+
+* `distance_scale` is about 3.83 cost units. It is not a distance in meters.
+* `tile_d` and `tile_trim` are the center and buffer widths in meters;
+  `centersize` and `buffer` give the same widths in cells.
+* `trim_threshold` is the requested proximity at the buffer edge (0.05), and
+  `proximity_at_trim` is the proximity at the buffer actually built (about
+  0.0225). Rounding to the landmark grid widened the buffer from 1,080 m to
+  1,350 m, which lowered the proximity at its edge.
+* `expected_tile_count` is 88 tiles for the full landscape, and
+  `overlap_area_factor` is 2.25.
+
+## What `distance_scale` does
+
+Proximity is `exp(-cost / distance_scale)`, where `cost` is the expected
+cost of moving between two cells. The curve below draws it for the
+calibrated value and for twice that value.
+
+```{r proximity-curve, fig.height = 4}
+cost <- seq(0, 30, length.out = 200)
+plot(cost, exp(-cost / td$distance_scale), type = "l", lwd = 2,
+     xlab = "Expected cost", ylab = "Proximity", ylim = c(0, 1))
+lines(cost, exp(-cost / (2 * td$distance_scale)), lwd = 2, lty = 2)
+abline(h = c(0.05, 0.025), col = "grey50", lty = 3)
+legend("topright", lty = c(1, 2), lwd = 2, bty = "n",
+       legend = c("Calibrated distance_scale", "Twice the value"))
+
+# Cost at which the calibrated curve reaches the calibration threshold.
+-td$distance_scale * log(0.025)
+```
+
+**How to read the plot:** the solid curve falls to 0.025 (lower dotted line)
+at an expected cost of about 14.1, the cost of moving 1,200 m through ideal
+habitat. Doubling `distance_scale` (dashed curve) halves the rate of decay,
+so a cell at twice the expected cost carries the same weight. Real landscapes have
+lower affinities than the ideal habitat used for calibration, so the same
+cost is reached over shorter distances.
+
+## Assumptions behind the calibration
+
+* The calibration uses the default cost function (`"minuslog"`) and the
+  default distance (`"expected_cost"`). If you change either in
+  `run_conscape()`, the calibrated `distance_scale` no longer applies.
+* It uses only the cell size and the highest affinity, not the arrangement
+  of habitat. The suggested buffer is a starting point. Check it with a
+  buffer sweep on your own landscape, as shown in
+  `vignette("v03-validation-performance", package = "ConScapeRtools")`.
+
+# Round to the landmark grid with `window_design()`
+
+Tile widths are rounded up to whole cells and then to multiples of
+`landmark`, so that coarse-grained targets fall on the same grid in every
+tile. `window_design()` applies that rounding and reports both forms of the
+design. It does not need Julia.
+
+```{r window-design}
+wd <- window_design(r = habitat, design = td)
+wd
+```
+
+**How to read the output:** the center is 20 cells (5,400 m) and the buffer
+5 cells (1,350 m), so ConScape solves a 30 by 30 cell area for each tile.
+`area factor` is 2.25: each tile repeats 1.25 times its own area as buffer.
+`dev windows` counts windows in the layout of the disabled development
+backend, which places the buffer inside the raster edge; the standard
+workflow pads the edge instead and plans 88 tiles here.
+
+When you give `centersize` and `buffer` directly, `window_design()` does not
+round them to the landmark grid, and it says so:
+
+```{r window-unaligned}
+wd_raw <- window_design(habitat, centersize = 18, buffer = 4, landmark = 5L)
+wd_raw$diagnostics$landmark_aligned
+```
+
+`conscape_prep()` always rounds, so the same request builds wider tiles:
+
+```{r prep-unaligned}
+prep_raw <- conscape_prep(
+  centersize = 18, buffer = 4, landmark = 5L,
+  asc_dir = file.path(tempdir(), "v02_unaligned"),
+  r_target = habitat_demo, r_src = habitat_demo, r_mov = affinity_demo,
+  clear_dir = TRUE, progress = FALSE
+)
+c(centersize = prep_raw$centersize, buffer = prep_raw$buffer)
+```
+
+**How to read the output:** 18 and 4 cells became 20 and 5, the next
+multiples of 5. Read the widths from the prep object, not from your request,
+when you report a design.
+
+# Compare designs before running Julia
+
+## Center sizes with `window_design_scenarios()`
+
+The buffer comes from biology. The center width is a computing choice:
+larger centers repeat less buffer but need more memory per tile.
+`window_design_scenarios()` holds the buffer fixed and compares candidate
+center widths.
+
+```{r scenarios}
+window_design_scenarios(r = habitat, design = wd)
+```
+
+**How to read the table:**
+
+* `source_window_cells` is the number of cells in a buffered tile, and
+  `target_cells_after_landmark` the number of targets after coarse graining.
+* `expected_windows` is the number of tiles the standard workflow plans.
+* `ram_per_window_gb` is the storage for one dense matrix of buffered cells
+  by targets. It is a screening value, not the memory a run will use.
+* `overlap_area_factor` rises steeply as the center shrinks: at 5 cells,
+  each tile is nine times the area of its center.
+* `workload_proxy` multiplies cells, targets, and tiles. It ranks designs by
+  relative work but does not predict run time.
+
+Give a memory budget and a worker count to flag the largest center that
+fits:
+
+```{r scenarios-budget}
+window_design_scenarios(r = habitat, design = wd,
+                        centersize = c(40, 20, 10, 5),
+                        workers = 4L, target_ram_gb = 2)
+```
+
+**How to read the table:** `total_ram_gb` multiplies the matrix storage by
+the number of workers, and `recommended` marks the largest center whose
+total stays under the budget. On this small landscape every candidate fits,
+so the largest center is recommended. Time one representative tile before
+you rely on these values for a large run.
+
+## Prepared tile sets with `conscape_efficiency_assessment()`
+
+Once tiles are written, `conscape_efficiency_assessment()` counts the cells
+that ConScape will actually work on. The comparison below builds the demo
+crop with full targets and with center targets.
+
+```{r efficiency}
+prep_full <- conscape_prep(
+  tile_d = 5400, tile_trim = 1350, landmark = 5L, target_mode = "full",
+  asc_dir = file.path(tempdir(), "v02_full"),
+  r_target = habitat_demo, r_src = habitat_demo, r_mov = affinity_demo,
+  clear_dir = TRUE, progress = FALSE
+)
+
+eff <- conscape_efficiency_assessment(full = prep_full, center = prep_demo,
+                                      reference = "full")
+eff[, c("scenario", "n_tiles", "positive_output_target_cells",
+        "estimated_source_target_cells", "source_target_work_reduction")]
+```
+
+**How to read the table:** both designs have four tiles. With full targets,
+ConScape solves for 2,500 targets in total, because the buffers overlap and
+their cells are targets in more than one tile. With center targets it solves
+for 1,600, one per cell of the crop. `source_target_work_reduction` shows
+that center targets cut the estimated work by 36 percent relative to the
+full design. The saving grows with the overlap area factor.
+
+# Coarse graining with `landmark`
+
+Coarse graining reduces the number of targets. ConScape sums target quality
+within each `landmark` by `landmark` block of cells and places the total on
+one landmark cell in the block, so `landmark = 5L` divides the number of
+targets by about 25. Source qualities and the movement graph keep their full
+resolution.
+
+The saving comes with costs:
+
+* Target quality is concentrated on fewer cells, so maps of connected
+  habitat and betweenness become coarser, especially near habitat edges.
+* Blocks cut by the tile edge, or landmark cells that fall outside the
+  movement graph, can change the total reachable target quality. Julia then
+  prints a warning, and the run stops if no reachable target quality
+  remains.
+* Sensitivity analysis requires `landmark = 1L`, which turns coarse graining
+  off.
+
+Use the same `landmark` in `tile_design()`, `conscape_prep()`, and any
+untiled comparison run, and use `landmark = 1L` when you need results that
+match an uncoarsened analysis.
+
+# Practical guidance
+
+* **Choose the buffer from biology.** Pick a defensible `max_d` and
+  `trim_threshold`, calibrate with `tile_design()`, and confirm the buffer
+  with a buffer sweep.
+* **Choose the center from computing limits.** Start from the
+  `tile_design()` default, which keeps the overlap area factor near 2, and
+  compare alternatives with `window_design_scenarios()`. Values between 2
+  and 4 are reasonable starting points.
+* **Keep the default target mode** for connected habitat and betweenness.
+  Switch to `target_mode = "full"` only for tiled sensitivity or criticality.
+* **Pass calibrated values on.** Use `td$theta` and `td$distance_scale` in
+  `run_conscape()`, and the same `landmark` everywhere.
+* **Report the effective geometry** from the prep object: `prep$tile_d`,
+  `prep$tile_trim`, `prep$centersize`, and `prep$buffer`.
+
+# Quick reference
+
+```{r quick-reference, eval = FALSE}
+library(ConScapeRtools)
+library(terra)
+
+# 1. Calibrate distance_scale and the buffer from a movement distance
+td <- tile_design(r_mov = affinity, r_target = habitat, max_d = 1200,
+                  theta = 0.1, jl_home = jl_home, trim_threshold = 0.05,
+                  landmark = 5L)
+summary(td)
+
+# 2. Express the design in cells and check the overhead
+wd <- window_design(r = habitat, design = td)
+wd$diagnostics$landmark_aligned
+
+# 3. Compare center widths at a fixed buffer
+window_design_scenarios(r = habitat, design = wd,
+                        workers = 4L, target_ram_gb = 8)
+
+# 4. Build the tiles (center targets are the default)
+prep <- conscape_prep(tile_d = td$tile_d, tile_trim = td$tile_trim,
+                      asc_dir = "conscape_tiles", r_target = habitat,
+                      r_src = habitat, r_mov = affinity,
+                      landmark = td$landmark, clear_dir = TRUE)
+
+# 5. Compare center and full targets on the same geometry
+prep_full <- conscape_prep(tile_d = td$tile_d, tile_trim = td$tile_trim,
+                           asc_dir = "conscape_tiles_full", r_target = habitat,
+                           r_src = habitat, r_mov = affinity,
+                           landmark = td$landmark, target_mode = "full",
+                           clear_dir = TRUE)
+conscape_efficiency_assessment(full = prep_full, center = prep,
+                               reference = "full")
+```
+
+## Summary of key functions
+
+| Function | Purpose |
+|:---------|:--------|
+| `tile_design()` | Calibrate `distance_scale` and suggest center and buffer widths from `max_d` |
+| `window_design()` | Convert a design between map units and cells and report its overhead |
+| `window_design_scenarios()` | Compare center widths at a fixed buffer by memory and workload |
+| `conscape_prep()` | Build the tiles; `target_mode` sets which cells are targets |
+| `conscape_efficiency_assessment()` | Count the cells ConScape will work on in prepared designs |
+
+# Where to go next
+
+| If you want to | Read |
+|:---------------|:-----|
+| Run the basic workflow from start to finish | `vignette("v01-getting-started", package = "ConScapeRtools")` |
+| Measure truncation error and run large landscapes in parallel | `vignette("v03-validation-performance", package = "ConScapeRtools")` |
+| Map sensitivity and criticality | `vignette("v04-sensitivity", package = "ConScapeRtools")` |
+| Look up a term used in these vignettes | `?"ConScapeRtools-glossary"` |
+
+# References
+
+- Van Moorter, B., I. Kivimäki, A. Noack, R. Devooght, M. Panzacchi, K. R.
+  Hall, P. Leleux, and M. Saerens. 2023. Accelerating advances in landscape
+  connectivity modelling with the ConScape library. Methods in Ecology and
+  Evolution 14:133--145. <https://doi.org/10.1111/2041-210X.13850>

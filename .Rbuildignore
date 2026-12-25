@@ -21,3 +21,4 @@
 ^Meta$
 ^_tmp_.*\.R$
 ^inst/examples/validate_workflows_.*\.rds$
+^PROJECT_RECORD\.md$

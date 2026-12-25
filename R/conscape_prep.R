@@ -1,140 +1,175 @@
 #' Prepare rasters and tiles for `run_conscape()`
 #'
 #' @description
-#' Convenience wrapper that (i) checks that all input rasters are compatible,
-#' (ii) designs a landmark-aligned tiling scheme with `make_tiles()`, (iii)
-#' applies the same tiling to the target, source, and movement rasters, and
-#' (iv) writes a binary mask that is used later by
-#' [run_conscape()] and [mosaic_conscape()].
+#' `conscape_prep()` is the step between designing tiles and running ConScape.
+#' It:
 #'
-#' @param tile_d Target interior tile width in map units (e.g., meters).
-#'   Internally, tile dimensions are converted to a number of cells and rounded
-#'   up to the nearest multiple of `landmark` to ensure that coarse–graining
-#'   windows in ConScape align across tiles. Optional when `centersize` and
-#'   `buffer` are supplied.
-#' @param tile_trim Minimum overlap width between neighboring tiles, in map
-#'   units. The actual overlap used may be increased so that the overlap in
-#'   cells is a multiple of `landmark`. Mean and merge reductions remove this
-#'   overlap in [mosaic_conscape()], while sum reductions retain it to preserve
-#'   distinct buffer contributions. Optional when `centersize` and `buffer` are
-#'   supplied.
-#' @param asc_dir Directory where `.asc` tiles and ancillary files will be
-#'   written. If `NULL` (default), a new directory is created under the current
-#'   R session's temporary directory. Treat this as a disposable tile working
-#'   directory; do not store model objects, source data, or final results in it.
-#' @param r_target `SpatRaster` representing ConScape `target_qualities`. May
-#'   be the same object as `r_src`. Values below `target_threshold` are treated
-#'   as unsuitable and are masked out.
-#' @param r_mov `SpatRaster` representing ConScape cell affinities /
-#'   permeability. These values are converted to graph `affinities` with
-#'   `ConScape.graph_matrix_from_raster()`; they should not be resistance
-#'   values unless they have first been transformed to affinities.
-#' @param r_src `SpatRaster` representing ConScape `source_qualities`. May be
-#'   the same object as `r_target`.
-#' @param target_threshold Numeric threshold applied to `r_target` to define
-#'   suitable habitat (default `0`). Cells with values `< target_threshold` are
-#'   coded as 0 in the mask and set to `NA` in the tiled target raster.
-#' @param clear_dir Logical (default `FALSE`). If `TRUE`, any existing contents
-#'   of `asc_dir` are deleted before tiles are written. If `FALSE` and
-#'   `asc_dir` is not empty, the function stops with an error.
-#' @param landmark Integer giving the number of pixels in the coarse–graining
-#'   window used by ConScape (the `npix` argument in `coarse_graining()`;
-#'   default `10L`). This value is used to ensure that tile dimensions and
-#'   overlaps are aligned with the coarse–graining grid.
-#' @param progress Logical. If `TRUE`, simple text messages are printed to
-#'   report tiling progress.
-#' @param centersize Optional center window size used by the buffered-window
-#'   mode. By default this is interpreted as a number of raster cells. When
-#'   supplied with `buffer`, `tile_d` is derived from `centersize` and the
-#'   final mosaicked output is retained for the corresponding center tile.
-#' @param buffer Optional buffer width used by the buffered-window mode. By
-#'   default this is interpreted as a number of raster cells. When supplied
-#'   with `centersize`, `tile_trim` is derived from `buffer`.
+#' 1. checks that the target, source, and movement rasters share one grid;
+#' 2. divides the landscape into tiles whose edges fall on the
+#'    coarse-graining grid;
+#' 3. crops every raster to the same buffered tiles and writes each tile as an
+#'    ESRI ASCII (`.asc`) file; and
+#' 4. writes a habitat mask that [run_conscape()] and [mosaic_conscape()] use
+#'    when they reassemble the outputs.
+#'
+#' Pass the returned object straight to [run_conscape()].
+#'
+#' @param tile_d Width of each tile center, in map units (for example,
+#'   meters). The center is the part of a tile whose cells act as targets
+#'   under `target_mode = "center"` and whose output is kept under
+#'   `target_mode = "full"`. The width is converted to cells and rounded up to
+#'   a multiple of `landmark`, so the effective width can be slightly larger
+#'   than requested. Use the value from [tile_design()] or [window_design()].
+#'   Not needed when you supply `centersize` and `buffer`.
+#' @param tile_trim Minimum buffer width added to every side of a tile center,
+#'   in map units. The buffer lets paths leave the center, so cells near a tile
+#'   edge keep their connections to the surrounding landscape. The width is
+#'   converted to cells and rounded up to a multiple of `landmark`, so the
+#'   effective buffer can be wider than requested. When `landmark` is 2 or
+#'   more, the buffer is at least `landmark` cells wide, even with
+#'   `tile_trim = 0`. The returned `tile_trim` records the effective width.
+#'   Not needed when you supply `centersize` and `buffer`.
+#' @param asc_dir Directory where the tiles, mask, and tile outlines are
+#'   written. Default `NULL` creates a new folder under [tempdir()]. Treat this
+#'   folder as disposable working space and keep data, model objects, and
+#'   final results elsewhere.
+#' @param r_target Single-layer `SpatRaster` of target qualities: how valuable
+#'   each cell is as a destination for movement. Usually habitat quality or
+#'   suitability, and often the same raster as `r_src`. Cells below
+#'   `target_threshold` are removed from the target tiles.
+#' @param r_mov Single-layer `SpatRaster` of affinities: how easily an
+#'   individual moves from a cell to its neighbors (higher values mean easier
+#'   movement). ConScape converts it to a movement graph with
+#'   `ConScape.graph_matrix_from_raster()`. Do not supply resistance or cost
+#'   values; convert them to affinities first (for example, `1 / resistance`).
+#' @param r_src Single-layer `SpatRaster` of source qualities: how much each
+#'   cell contributes as a starting point for movement. Often the same raster
+#'   as `r_target`.
+#' @param target_threshold Minimum target quality, in the units of `r_target`,
+#'   for a cell to count as habitat. Cells below it are set to `NA` in the
+#'   target tiles and coded 0 in the mask. Default `0` keeps every
+#'   non-negative cell.
+#' @param clear_dir Logical. If `TRUE`, delete everything inside `asc_dir`
+#'   before writing tiles. Default `FALSE` stops with an error when `asc_dir`
+#'   already contains files, which protects existing work.
+#' @param landmark Positive integer giving the width, in cells, of the
+#'   coarse-graining window that ConScape uses to place landmarks (the `npix`
+#'   argument of `ConScape.coarse_graining()`). Tile widths and buffers are
+#'   rounded to multiples of this value so landmarks fall on one grid across
+#'   tiles. Larger values reduce computation but coarsen the target and
+#'   source representation. Use `1L` for no coarse graining. Default `10L`.
+#'   Use the same value you used in [tile_design()].
+#' @param progress Logical. If `TRUE` (default), print progress messages and a
+#'   progress bar while tiles are written.
+#' @param centersize,buffer Optional alternative to `tile_d` and `tile_trim`.
+#'   `centersize` is the tile center width and `buffer` the buffer width on
+#'   each side, given in cells by default (see `window_units`). Supply both or
+#'   neither. When supplied, they replace `tile_d` and `tile_trim` and are
+#'   rounded the same way, so check the returned `centersize` and `buffer`
+#'   for the widths actually built.
 #' @param window_units Units for `centersize` and `buffer`: `"cells"`
-#'   (default) or `"map"`.
-#' @param target_mode Controls which cells in a buffered tile act as RSP
-#'   absorbing targets when ConScape solves the tile.
+#'   (default) or `"map"` (map units).
+#' @param target_mode Which cells in a buffered tile act as targets when
+#'   ConScape solves that tile.
 #'
-#'   * `"center"` (the default under `"auto"`) restricts the target raster
-#'     written for each tile to its center cells; buffered source qualities
-#'     and affinities are kept in full. Adjacent tiles' centers are disjoint,
-#'     so every cell is a target in exactly one tile, and [mosaic_conscape()]
-#'     (called by [run_conscape()]) combines outputs with `method = "sum"` to
-#'     reconstruct the global source-to-target sums up to buffer truncation.
-#'     With matching target representation and full graph coverage, this
-#'     recovers the untiled additive metrics within numerical tolerance.
-#'     Test finite-buffer accuracy on representative landscapes.
-#'   * `"full"` preserves the legacy ConScapeRtools behavior: every cell in
-#'     the buffered tile is a target, every tile produces a full surface, and
-#'     overlapping tiles are averaged with `method = "mosaic"` (mean). This is
-#'     a tile-local approximation affected by omitted targets and graph
-#'     boundaries, without a guaranteed error direction. Use it for legacy
-#'     comparisons or tile-local sensitivity and criticality estimates.
-#'   * `"auto"` (default) chooses `"center"` whenever `centersize`/`buffer`
-#'     or `tile_d`/`tile_trim` are supplied. The center-target geometry is
-#'     derived from `tile_d` and `tile_trim` (rounded to whole cells) when
-#'     those arguments are used.
+#'   * `"center"` keeps only the center cells as targets. Source qualities and
+#'     affinities stay in place across the full buffered tile. Tile centers do
+#'     not overlap, so every cell is a target in exactly one tile, and
+#'     [run_conscape()] adds the tile outputs together (`method = "sum"` in
+#'     [mosaic_conscape()]). The sum matches an untiled run except for
+#'     movement that would have left the buffer (truncation error). Check that
+#'     error on a representative landscape with
+#'     `vignette("v03-validation-performance", package = "ConScapeRtools")`.
+#'   * `"full"` keeps every cell in the buffered tile as a target. Each tile
+#'     then produces its own complete surface, and [run_conscape()] keeps the
+#'     center of each tile (`method = "mosaic"`). Targets outside the buffer
+#'     are missing from every tile, so this is an approximation whose error
+#'     can be positive or negative. Sensitivity and criticality outputs
+#'     require this mode.
+#'   * `"auto"` (default) selects `"center"`.
 #'
 #' @details
-#' All three rasters (`r_target`, `r_mov`, `r_src`) must be single-layer rasters
-#' with identical extent, resolution, and CRS. The ASCII backend requires
-#' square cells. These conditions are checked before any output is removed.
+#' # Input requirements
 #'
-#' The argument names mirror the original ConScapeRtools workflow, while the
-#' returned `input_slots` element records the equivalent ConScape slots:
-#' `r_target` becomes `target_qualities`, `r_src` becomes `source_qualities`,
-#' and `r_mov` becomes the affinity/permeability layer used to construct graph
-#' `affinities`. If your input layer is a resistance or cost surface, transform
-#' it to an affinity surface before calling `conscape_prep()`.
+#' `r_target`, `r_mov`, and `r_src` must be single-layer rasters with the same
+#' extent, resolution, and coordinate reference system. The ASCII files that
+#' ConScape reads require square cells. These checks run before anything in
+#' `asc_dir` is removed.
 #'
-#' A binary mask (`mask.asc`) is written to `file.path(asc_dir, "mask")` and
-#' contains 1 for cells with `r_target >= target_threshold` and 0 otherwise.
-#' This mask is used later to restrict the mosaicked ConScape outputs to the
-#' potentially occupiable landscape.
-#' This is a reporting mask: outputs outside eligible target habitat are
-#' hidden even when those cells have positive source quality. For unmasked
-#' source-cell outputs, use `run_conscape(mosaic = FALSE)` and mosaic manually
-#' without this mask.
+#' The argument names follow the original ConScapeRtools workflow. The
+#' returned `input_slots` element records the matching ConScape names:
+#' `r_target` supplies `target_qualities`, `r_src` supplies
+#' `source_qualities`, and `r_mov` supplies the `affinities` used to build the
+#' movement graph. See [conscape_api_slots()] for the full mapping.
 #'
-#' Because `clear_dir = TRUE` removes everything inside `asc_dir`, keep run
-#' outputs and durable R or data objects in separate sibling directories, not
-#' inside the tile directory.
+#' # How tiles are built
 #'
-#' Tiles are designed once internally using `make_tiles()` based on the thresholded target
-#' raster, and the same tile geometry is then applied internally to all layers via the
-#' matched tile writer. Tile sizes and overlaps are expressed in cell units and
-#' rounded so that both tile width and overlap are multiples of `landmark`,
-#' which ensures that ConScape's coarse–grained "landmarks" fall on a common
-#' grid when tiles are reassembled.
+#' Tiles are designed once from the thresholded target raster, and the same
+#' geometry is applied to all three rasters. Each tile center is
+#' `ceiling(tile_d / res)` cells wide, rounded up to a multiple of `landmark`
+#' (and never narrower than `landmark`). Each buffer is
+#' `ceiling(tile_trim / res)` cells wide, raised to at least
+#' `floor(landmark / 2)`, and then rounded up to a multiple of `landmark`. A
+#' buffered tile is therefore the center width plus twice the buffer width.
+#' Tiles at the raster edge are padded with `NA` cells. A tile is written only
+#' when it has finite source and movement cells and at least one usable
+#' target (a positive center target under `"center"`, or any finite target
+#' under `"full"`).
+#'
+#' # The habitat mask
+#'
+#' `mask.asc`, written to `file.path(asc_dir, "mask")`, holds 1 where
+#' `r_target >= target_threshold` and 0 elsewhere, including `NA` target
+#' cells. When [run_conscape()] reassembles the tiles, it sets every cell
+#' where the mask is 0 to `NA`, even cells with positive source quality. To
+#' report those cells, call `run_conscape(mosaic = FALSE)` and reassemble the
+#' tiles with [mosaic_conscape()] without a mask.
+#'
+#' Because `clear_dir = TRUE` deletes everything inside `asc_dir`, store run
+#' outputs and other files in sibling folders rather than inside it.
 #'
 #' @return
-#' A named list of class `"ConScapeRtools_prep"` with elements:
+#' An object of class `"ConScapeRtools_prep"`: a named list with these
+#' elements.
 #'
-#' * `cs_tiles` – `SpatVector` of interior tile polygons.
-#' * `tile_num` – integer vector of tile IDs that contain usable data.
-#' * `asc_dir` – path to the root directory where `.asc` tiles and the mask
-#'   were written.
-#' * `src`, `target`, `mov` – subdirectories containing the source, target,
-#'   and movement tiles (as `.asc` files).
-#' * `tile_trim` – effective overlap width in map units (may be larger than
-#'   the user–supplied `tile_trim` if increased for landmark alignment).
-#' * `landmark` – the coarse–graining window size passed in via `landmark`.
-#' * `centersize`, `buffer` – effective landmark-aligned cell counts, not the
-#'   unrounded request. Boundary tile centers may be smaller.
-#' * `target_mode`, `window_units`, `tile_d`, and `target_threshold` record
-#'   the resolved target mode, requested window units, effective center width
-#'   in map units, and applied habitat cutoff.
-#' * `tile_diagnostics` contains one row per planned tile with file names,
-#'   cell counts and a `written` flag. Compare positive target counts before
-#'   and after restricting targets to the center. The prep summary counts
-#'   rows with `written = FALSE` as removed tiles.
-#' * `input_slots` – named paths showing how prepared rasters map to ConScape's
-#'   `target_qualities`, `source_qualities`, and `affinities` slots.
+#' * `cs_tiles`: `SpatVector` of tile center polygons for the tiles that were
+#'   written. The same outlines are saved as `tiles.shp` in `asc_dir`.
+#' * `tile_num`: integer IDs of the written tiles.
+#' * `asc_dir`: path to the tile folder.
+#' * `src`, `target`, `mov`: subfolders that hold the source, target, and
+#'   movement tiles.
+#' * `tile_trim`: effective buffer width in map units, after rounding. Pass
+#'   this value to [mosaic_conscape()] when you reassemble tiles yourself.
+#' * `landmark`: the coarse-graining window width, in cells.
+#' * `target_mode`: the resolved target mode, `"center"` or `"full"`.
+#' * `centersize`, `buffer`: effective center and buffer widths, in cells,
+#'   after rounding. Tiles at the raster edge can have smaller centers.
+#' * `window_units`: the units requested for `centersize` and `buffer`.
+#' * `tile_d`: effective center width in map units, after rounding.
+#' * `target_threshold`: the habitat cutoff that was applied.
+#' * `tile_diagnostics`: a data frame with one row per planned tile. Columns
+#'   `idx`, `file`, `nrow`, `ncol`, `ncell`, and `target_mode` describe the
+#'   tile. The `n_finite_*` and `n_positive_*` columns count finite and
+#'   positive cells in the buffered target, source, and movement tiles. The
+#'   `*_output_target` columns count the targets ConScape solves for, which
+#'   are only the center cells under `"center"`. `written` is `FALSE` for
+#'   tiles that were skipped.
+#' * `input_slots`: the tile folders that supply ConScape's
+#'   `target_qualities`, `source_qualities`, and `affinities`.
 #'
-#' This object is intended to be passed directly to [run_conscape()].
+#' **How to read the output.** Printing the object reports the number of
+#' tiles, `landmark`, the effective `tile_trim`, and the tile folder.
+#' `summary()` adds the number of skipped tiles and the subfolder paths.
+#' Compare `tile_d` and `tile_trim` with the values you requested to see
+#' how much rounding changed them. In `tile_diagnostics`, compare
+#' `n_positive_target` with
+#' `n_positive_output_target`: under `"center"` mode the second count is
+#' smaller, and that reduction is the source of the time saved.
+#' [conscape_efficiency_assessment()] summarizes these counts across designs.
 #'
 #' @export
 #' @examples
+#' # A tiny landscape that runs in a fraction of a second.
 #' target <- terra::rast(nrows = 4, ncols = 4, xmin = 0, xmax = 4,
 #'                       ymin = 0, ymax = 4)
 #' terra::values(target) <- 1
@@ -151,6 +186,7 @@
 #'   progress = FALSE
 #' )
 #' prep_example
+#' summary(prep_example)
 #'
 #' \dontrun{
 #' library(ConScapeRtools)
@@ -193,7 +229,11 @@
 #'                        jl_home        = jl_home)
 #' }
 #'
-#' @seealso [run_conscape()], [mosaic_conscape()]
+#' @seealso [tile_design()] and [window_design()] for choosing `tile_d` and
+#'   `tile_trim`; [run_conscape()] for the next step; [mosaic_conscape()] for
+#'   manual reassembly; [conscape_efficiency_assessment()] for comparing
+#'   designs. The tiling workflow is explained in
+#'   `vignette("v02-tile-design", package = "ConScapeRtools")`.
 #' @author Bill Peterman
 
 #' @importFrom terra writeVector getGDALconfig setGDALconfig
@@ -354,7 +394,7 @@ conscape_prep <- function(tile_d = NULL,
     stop("No valid ConScape tile triplets were written.", call. = FALSE)
   }
   if (progress) {
-    message(sprintf("Tile validation: %d ok, %d bad (deleted=TRUE)",
+    message(sprintf("Tile validation: %d written, %d skipped (no usable cells)",
                     length(val$ok_idx), length(val$bad_idx)))
   }
 

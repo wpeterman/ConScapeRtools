@@ -2,19 +2,33 @@
 % Please edit documentation in R/data.R
 \name{suitability.asc}
 \alias{suitability.asc}
-\title{Sample map with suitability}
+\title{Example habitat-quality raster}
 \format{
-A ASC file. Original CRS: UTM zone 17N.
+An ESRI ASCII grid (\code{suitability.asc}, with a \code{.prj} projection
+file) that \code{\link[terra:rast]{terra::rast()}} reads as a single-layer \code{SpatRaster}:
+\itemize{
+\item 144 rows by 206 columns of 270 m cells, aligned with \link{affinity.asc}.
+\item Projected in UTM zone 17N on the WGS84 datum, with units of meters.
+\item Continuous values between about 0.005 and 0.449, with a median of
+about 0.155.
+\item 349 missing (\code{NA}) cells, which ConScape treats as zero quality.
+}
 }
 \description{
-Map representing the habitat quality in each pixel in an area.
+A raster of habitat suitability for the example landscape used throughout
+the help pages and vignettes. Each cell holds a habitat-quality value, so
+larger values mean better habitat. Supply it as both the source and target
+quality: \code{r_src} and \code{r_target} in \code{\link[=conscape_prep]{conscape_prep()}}, or
+\code{source_qualities} and \code{target_qualities} in \code{\link[=run_conscape]{run_conscape()}}.
 }
 \examples{
-(f <- system.file("extdata", "suitability.asc", package = "ConScapeRtools"))
-r <- terra::rast(f)
-terra::plot(r)
+f <- system.file("extdata", "suitability.asc", package = "ConScapeRtools")
+habitat <- terra::rast(f)
+habitat
+terra::global(habitat, c("min", "mean", "max"), na.rm = TRUE)
+terra::plot(habitat, main = "Habitat quality")
 
 }
 \seealso{
-\link{affinity.asc} \cr
+\link{affinity.asc} for the matching movement raster.
 }

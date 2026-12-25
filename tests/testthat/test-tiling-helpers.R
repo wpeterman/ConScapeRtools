@@ -130,3 +130,22 @@ test_that("ensure_tile_id honors existing and supplied identifiers", {
 
   expect_error(ensure_tile_id(tiles, id_col = "missing"), "id_col not found")
 })
+
+test_that("distance-to-cell conversion ignores floating-point noise", {
+  cells_from_distance <- getFromNamespace("cells_from_distance", "ConScapeRtools")
+  tile_dimensions <- getFromNamespace("tile_dimensions", "ConScapeRtools")
+  res <- 463.312716528
+
+  # 20 * res / res is slightly above 20 in floating point at this cell size.
+  expect_gt((20 * res) / res, 20)
+  expect_equal(cells_from_distance(20 * res, res), 20)
+  expect_equal(cells_from_distance(20.5 * res, res), 21)
+  expect_equal(cells_from_distance(0, res), 0)
+
+  # Exact multiples of the cell size must not gain a cell or a landmark block.
+  layout <- tile_dimensions(res, 20 * res, 10 * res, 10L)
+  expect_equal(layout$tile_cells, 20)
+  expect_equal(layout$overlap_cells, 10)
+  expect_equal(layout$tile_width, 20 * res)
+  expect_equal(layout$tile_trim, 10 * res)
+})

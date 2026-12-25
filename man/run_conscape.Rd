@@ -2,7 +2,7 @@
 % Please edit documentation in R/run_conscape.R
 \name{run_conscape}
 \alias{run_conscape}
-\title{Run ConScape}
+\title{Run ConScape on tiles or a single raster}
 \usage{
 run_conscape(
   conscape_prep = NULL,
@@ -48,336 +48,336 @@ run_conscape(
 )
 }
 \arguments{
-\item{conscape_prep}{Optional object of class \code{"ConScapeRtools_prep"}
-created by \code{\link[=conscape_prep]{conscape_prep()}}. When supplied, this provides the tile
-layout, directories for source/target/movement tiles, the mask, and
-\code{landmark} / \code{tile_trim} values. If \code{NULL} (default), the user must
-supply \code{target_qualities}, \code{source_qualities}, and \code{affinities} directly.}
+\item{conscape_prep}{Object of class \code{"ConScapeRtools_prep"} returned by
+\code{\link[=conscape_prep]{conscape_prep()}}. It supplies the tile folders, habitat mask, \code{landmark},
+\code{tile_trim}, and target mode. Default \code{NULL} means you supply
+\code{target_qualities}, \code{source_qualities}, and \code{affinities} directly.}
 
-\item{out_dir}{Directory where ConScape outputs will be written. Metric
-subdirectories (e.g., \code{"btwn"}, \code{"fcon"}) are created inside \code{out_dir}.
-Keep this directory separate from \code{conscape_prep$asc_dir} and from any
-directory used to store durable R objects or source data.}
+\item{out_dir}{Folder for the tile outputs. One subfolder is created per
+output layer (for example, \code{"fcon"} and \code{"btwn"}). Keep it separate from
+\code{conscape_prep$asc_dir} and from folders that hold data or saved objects.}
 
-\item{target_qualities}{Either (i) a path to a directory containing
-target-quality tiles (\verb{*.asc}) or (ii) a single \code{SpatRaster} used as
-ConScape's \code{target_qualities} layer, cells that can \emph{receive}
-connectivity. The legacy name \code{hab_target} is accepted as a
-backwards-compatible alias.}
+\item{target_qualities, source_qualities, affinities}{Direct inputs, used
+only when \code{conscape_prep} is \code{NULL}. Supply either three single-layer
+\code{SpatRaster} objects on one grid (an untiled run) or three folders of
+matching \code{.asc} tiles. Target qualities mark cells that receive movement,
+source qualities mark cells that generate it, and affinities give the
+ease of moving between neighboring cells (higher is easier). Affinities
+are converted to the movement graph with
+\code{ConScape.graph_matrix_from_raster()}, so supply permeability, not
+resistance. The older names \code{hab_target}, \code{hab_src}, and \code{mov_prob} are
+still accepted.}
 
-\item{source_qualities}{Either (i) a path to a directory containing
-source-quality tiles (\verb{*.asc}) or (ii) a single \code{SpatRaster} used as
-ConScape's \code{source_qualities} layer, cells that \emph{generate} connectivity.
-The legacy name \code{hab_src} is accepted as a backwards-compatible alias.}
+\item{clear_dir}{Logical. If \code{TRUE} (default), delete everything inside
+\code{out_dir} before writing, including files that ConScapeRtools did not
+create, so point \code{out_dir} only at a folder reserved for this run. If
+\code{FALSE} and \code{out_dir} is not empty, stop with an error.}
 
-\item{affinities}{Either (i) a path to a directory containing
-affinity/permeability tiles (\verb{*.asc}) or (ii) a single \code{SpatRaster} used
-to build ConScape's \code{affinities} adjacency matrix via
-\code{graph_matrix_from_raster()}. Values should be higher where movement is
-easier (i.e., permeability, not resistance). The legacy name \code{mov_prob}
-is accepted as a backwards-compatible alias.}
+\item{landmark}{Positive integer giving the width, in cells, of the
+coarse-graining window. ConScape replaces each window of target cells
+with one landmark cell that carries their summed quality, which reduces
+the number of targets. Default \code{10L}. Ignored when \code{conscape_prep} is
+supplied, because the prep object records the value used to build the
+tiles. Use \code{1L} for no coarse graining, which sensitivity outputs
+require.}
 
-\item{clear_dir}{Logical. If \code{TRUE} (default), any existing contents
-of \code{out_dir} are removed before writing new results. If \code{FALSE} and
-\code{out_dir} is not empty, the function stops with an error. Do not store
-model objects, source data, or other files that must persist in \code{out_dir}.}
+\item{theta}{Positive number controlling how random the movement paths
+are. Values near 0 give nearly random walks; large values approach
+least-cost paths. Default \code{0.01}. \code{\link[=tile_design]{tile_design()}} defaults to \code{0.1}, so
+pass the value you used there (\code{td$theta}) to keep the decay calibration
+valid.}
 
-\item{landmark}{Integer window size in cells using the landmark placement
-and neighborhood sums of ConScape's \code{coarse_graining()} (default \code{10L}). Larger values aggregate target
-qualities to fewer cells, reducing computation. When \code{conscape_prep} is
-provided, \code{landmark} is taken from that object. For sensitivity runs with
-\code{conscape_prep}, create the prep object with \code{landmark = 1L} so that target
-qualities are not altered by coarse graining.}
+\item{distance_scale}{Positive number, in cost units, that sets how fast
+proximity decays with expected cost: proximity equals
+\code{exp(-cost / distance_scale)}. Larger values let distant cells contribute
+more. Default \code{150}. The right value depends on the cost surface and the
+species, so use the calibrated value from \code{\link[=tile_design]{tile_design()}}. The older name
+\code{exp_d} is still accepted.}
 
-\item{theta}{Parameter controlling the amount of randomness in paths.
-As \code{theta} approaches 0, movement is increasingly random; as \code{theta}
-increases, paths approach deterministic least-cost paths. Default is \code{0.01}.
-Reuse the value you chose for \code{\link[=tile_design]{tile_design()}}, which defaults to \code{0.1}.}
+\item{NA_val}{Has no effect. It is kept so older scripts that pass it still
+run. \code{NA} affinities are treated as cells outside the movement graph and
+\code{NA} qualities as zero quality.}
 
-\item{distance_scale}{Scale in cost units in the denominator of the
-exponential transformation \code{exp(-dist / distance_scale)}.
-Default is \code{150}. Use the value returned by \code{\link[=tile_design]{tile_design()}} for a
-landscape-calibrated decay. The legacy name \code{exp_d} is accepted as a
-backwards-compatible alias.}
+\item{mosaic}{Logical. If \code{TRUE} (default), reassemble tile outputs into
+continuous rasters with \code{\link[=mosaic_conscape]{mosaic_conscape()}}. If \code{FALSE}, leave the tiles
+in \code{out_dir} and return their locations. Ignored for untiled runs.}
 
-\item{NA_val}{Backwards-compatible argument retained for older workflows.
-The current Julia runner treats \code{NA} affinities as absent graph cells and
-\code{NA} source/target qualities as zero quality.}
+\item{jl_home}{Path to the \code{bin} folder that holds the Julia executable.
+Run \code{Sys.BINDIR} in Julia to print it.}
 
-\item{mosaic}{Logical (default \code{TRUE}). When running on tiles
-(via \code{conscape_prep} or directory inputs), tile-level outputs are
-mosaicked into continuous rasters using \code{\link[=mosaic_conscape]{mosaic_conscape()}}. When
-running on a single raster (\code{SpatRaster} inputs), \code{mosaic} is ignored.}
+\item{parallel}{Logical. If \code{TRUE}, process tiles in parallel, in R or in
+Julia depending on \code{parallel_R} and \code{distributed}. Default \code{FALSE}
+processes tiles one at a time. Untiled runs must use \code{FALSE}.}
 
-\item{jl_home}{Path to the \code{bin} directory where the Julia executable
-is installed. Used by \code{JuliaConnectoR} to initialize ConScape.}
+\item{workers}{Positive integer giving the number of parallel workers when
+\code{parallel = TRUE}. Default \code{1}.}
 
-\item{parallel}{Logical. If \code{FALSE} (default), tiles are processed
-serially. If \code{TRUE}, tiles are processed in parallel (either via R
-or Julia, depending on \code{parallel_R} and \code{distributed}).}
+\item{distributed}{Logical. Used when \code{parallel = TRUE} and
+\code{parallel_R = FALSE}. \code{TRUE} runs tiles in separate Julia processes;
+\code{FALSE} (default) uses Julia threads in one process.}
 
-\item{workers}{Integer number of parallel workers to use when
-\code{parallel = TRUE}. Default is \code{1}.}
+\item{progress}{Logical. If \code{TRUE} (default), show a progress bar for
+serial tiled runs and pass the setting to Julia for threaded and
+distributed runs. R-parallel and untiled runs show no progress.}
 
-\item{distributed}{Logical. When \code{parallel = TRUE} and
-\code{parallel_R = FALSE}, controls whether Julia uses distributed
-workers (\code{TRUE}) or multithreading (\code{FALSE}, default).}
+\item{parallel_R}{Logical. If \code{TRUE}, run tiles in parallel R sessions with
+\code{future} and \code{future.apply}, each with its own Julia session. Default
+\code{FALSE} leaves parallel work to Julia.}
 
-\item{progress}{Logical. If \code{TRUE} (default), progress information is
-printed for serial and R-parallel runs. Progress reporting from Julia
-parallel runs may be less detailed.}
+\item{backend}{Execution backend. \code{"classic"} (default) uses the Julia code
+bundled with ConScapeRtools. \code{"conscape_dev"} is disabled in this release
+because the audited upstream revision fails; it stops before starting
+Julia or touching files.}
 
-\item{parallel_R}{Logical. If \code{TRUE}, tiles are processed in parallel
-using R (\code{future}/\code{future.apply}). If \code{FALSE} (default), parallelism
-is handled entirely within Julia.}
+\item{tile_trim}{Buffer width in map units. Taken from \code{conscape_prep} when
+that object is supplied. For an untiled run, each raster is padded with
+\code{NA} cells by \code{tile_trim} on every side before ConScape runs, and the
+outputs are cropped back to the original extent. The padding adds no
+habitat or movement. Default \code{0}.}
 
-\item{backend}{Execution backend. \code{"classic"} uses the stable bundled Julia
-wrappers. \code{"conscape_dev"} is disabled in this release because its audited
-upstream revision is nonfunctional. It stops before starting Julia or
-modifying output files. Its arguments remain for a future upstream repair.}
+\item{cost_function}{How affinities are turned into movement costs
+(\code{ConScape.Grid(costs = ...)}). Named options are \code{"minuslog"} (default,
+cost equals \code{-log(affinity)}), \code{"inverse"}, \code{"odds_against"},
+\code{"odds_for"}, and \code{"expminus"}. You can also supply a Julia function as a
+string, such as \code{"x -> -log(x)"}, which is applied with
+\code{ConScape.mapnz()}. Custom strings run as Julia code, so use only
+expressions you trust. The distance scale from \code{\link[=tile_design]{tile_design()}} assumes
+\code{"minuslog"}.}
 
-\item{tile_trim}{Width of the overlapping border in map units. When
-\code{conscape_prep} is supplied, this value is taken from that object and
-passed automatically to \code{\link[=mosaic_conscape]{mosaic_conscape()}}. Mean and merge reductions
-trim this border; sum reductions retain it because buffer cells contain
-distinct contributions. When running on a single \code{SpatRaster}, \code{tile_trim}
-controls how far the rasters are buffered on all sides before ConScape
-runs; the output is then cropped to the original extent so that tiled
-and untiled results are comparable.}
-
-\item{cost_function}{Cost transformation applied to \code{affinities} when
-building the ConScape graph (\code{ConScape.Grid(costs = ...)}). Named
-options are \code{"minuslog"} (default), \code{"inverse"}, \code{"odds_against"},
-\code{"odds_for"}, and \code{"expminus"}. A Julia lambda string such as
-\code{"x -> -log(x)"} may also be supplied, in which case costs are
-constructed with \code{ConScape.mapnz()}. Custom expressions execute Julia
-code. Use only trusted expressions and preserve case in function names.}
-
-\item{connectivity_function}{ConScape distance or proximity function
-used to build the landscape matrix for metrics. Supported values are
-\code{"expected_cost"} (default), \code{"least_cost_distance"},
+\item{connectivity_function}{How ConScape measures separation between
+cells. \code{"expected_cost"} (default) is the average cost of randomized
+shortest paths. The other options are \code{"least_cost_distance"},
 \code{"free_energy_distance"}, \code{"survival_probability"}, and
-\code{"power_mean_proximity"}. The last two already return proximities
-and bypass exponential decay. Quality-weighted betweenness uses
-source and target quality without a proximity multiplier.}
+\code{"power_mean_proximity"}. The last two already return proximities, so
+\code{distance_scale} has no effect with them.}
 
-\item{metrics}{Character vector of raster-valued ConScape metrics to
-compute. Supported values are \code{"connected_habitat"},
-\code{"betweenness_kweighted"}, \code{"betweenness_qweighted"}, and
-\code{"criticality"}. The short aliases \code{"fcon"} and \code{"btwn"} are also
-accepted. Defaults to \code{c("betweenness_kweighted", "connected_habitat")}.}
+\item{metrics}{Character vector of output maps to compute:
+\code{"connected_habitat"} (layer \code{fcon}), \code{"betweenness_kweighted"} (layer
+\code{btwn}), \code{"betweenness_qweighted"} (layer \code{btwn_qweighted}), and
+\code{"criticality"} (layer \code{criticality}). The aliases \code{"fcon"} and \code{"btwn"}
+are accepted. Default \code{c("betweenness_kweighted", "connected_habitat")}.
+Quality-weighted betweenness weights paths by source and target quality
+only, without proximity.}
 
-\item{sensitivity}{Optional sensitivity specification created by
-\code{\link[=conscape_sensitivity]{conscape_sensitivity()}}. Pass \code{TRUE} for the default quality and linked
-affinity-cost elasticities; pass a character vector to specify \code{wrt}
-values directly. See \code{\link[=conscape_sensitivity]{conscape_sensitivity()}} for full options.}
+\item{sensitivity}{Optional request for sensitivity or elasticity maps.
+Supply an object from \code{\link[=conscape_sensitivity]{conscape_sensitivity()}}, \code{TRUE} for the default
+quality and linked affinity-cost elasticities, or a character vector of
+\code{wrt} values. Default \code{NULL} computes none.}
 
-\item{centersize}{Center window size in cells for the experimental
-\code{"conscape_dev"} backend.}
+\item{centersize, buffer, window_shape, dev_mode, batch_grain, batch_ext}{Settings
+for the disabled \code{"conscape_dev"} backend. They are kept for a future
+upstream repair and have no effect in this release.}
 
-\item{buffer}{Buffer width in cells for the experimental \code{"conscape_dev"}
-backend.}
-
-\item{window_shape}{Window shape for the experimental \code{"conscape_dev"}
-backend. The current ConScape dev API supports \code{"square"} windows.}
-
-\item{dev_mode}{Experimental ConScape dev execution mode. \code{"windowed"} runs
-\code{WindowedProblem} directly and returns a mosaicked raster stack. \code{"batch"}
-wraps the problem in \code{BatchProblem}, writes intermediate batch rasters, and
-mosaics them with ConScape after all batches complete.}
-
-\item{batch_grain}{Optional target thinning value passed to the experimental
-ConScape \code{BatchProblem}. Leave \code{NULL} to preserve target qualities.}
-
-\item{batch_ext}{Raster extension for experimental \code{BatchProblem}
-intermediates. Defaults to \code{".tif"}.}
-
-\item{dev_project}{Optional Julia project directory containing the ConScape
-development backend dependencies. When supplied with
-\code{backend = "conscape_dev"}, the project is activated via \code{JULIA_PROJECT}
-before Julia starts.}
-
-\item{install_dev_conscape}{Logical. If \code{TRUE} and
-\code{backend = "conscape_dev"}, create or update \code{dev_project} by installing
-ConScape from \code{dev_conscape_url} at \code{dev_conscape_rev} before running.
-This is opt-in because it downloads a development Git dependency.}
-
-\item{dev_conscape_rev}{Git branch, tag, or commit used when
-\code{install_dev_conscape = TRUE}. Defaults to the audited development commit
+\item{dev_project, install_dev_conscape, dev_conscape_rev, dev_conscape_url}{Julia project and installation settings for the disabled
+\code{"conscape_dev"} backend. They have no effect in this release.
+\code{dev_conscape_rev} defaults to the audited commit
 \code{"9aa05cc0b0c22b9d815d3051925010a2344eada0"}.}
 
-\item{dev_conscape_url}{Git URL used when \code{install_dev_conscape = TRUE}.}
+\item{blas_threads}{Positive integer giving the number of linear algebra
+(BLAS) threads each Julia worker may use. Default \code{1} avoids competing for
+cores when tiles already run in parallel.}
 
-\item{blas_threads}{Integer number of BLAS threads to allow inside each
-Julia tile worker. The default, \code{1}, avoids oversubscribing CPU cores when
-ConScape is already parallelized across tiles.}
+\item{mosaic_chunk_size}{Positive integer giving the most tiles combined in
+one step during reassembly. Smaller values use less memory and more
+temporary files. Default \code{64L}. See \code{chunk_size} in \code{\link[=mosaic_conscape]{mosaic_conscape()}}.}
 
-\item{mosaic_chunk_size}{Positive integer controlling raster sources per
-disk-backed mosaic batch. Intermediate reductions use the same limit,
-with a minimum of 2 sources. Smaller values reduce memory pressure at the
-cost of more temporary files. See \code{\link[=mosaic_conscape]{mosaic_conscape()}}.}
+\item{stop_julia}{Logical. If \code{TRUE} (default), stop any running Julia
+session before the run starts, including one started outside
+ConScapeRtools, and close Julia when the run ends. Set \code{FALSE} to reuse
+an open session for repeated runs with the same settings, and call
+\code{\link[=conscape_julia_stop]{conscape_julia_stop()}} when finished. R-parallel runs start and stop
+Julia inside each worker and leave the main session alone.}
 
-\item{stop_julia}{Logical. If \code{TRUE} (default), close the Julia session when
-\code{run_conscape()} exits. Set to \code{FALSE} to keep Julia open for faster
-repeated ConScape calls with the same Julia path and process settings. Use
-\code{\link[=conscape_julia_stop]{conscape_julia_stop()}} when finished.}
-
-\item{hab_target}{Deprecated. Use \code{target_qualities} instead.}
-
-\item{hab_src}{Deprecated. Use \code{source_qualities} instead.}
-
-\item{mov_prob}{Deprecated. Use \code{affinities} instead.}
-
-\item{exp_d}{Deprecated. Use \code{distance_scale} instead.}
+\item{hab_target, hab_src, mov_prob, exp_d}{Deprecated names for
+\code{target_qualities}, \code{source_qualities}, \code{affinities}, and
+\code{distance_scale}.}
 }
 \value{
-When tiles are used and \code{mosaic = TRUE}, returns an object of class
-\code{"ConScapeResults"}, a named list containing:
+The form of the result depends on the inputs.
 \itemize{
-\item \code{btwn} – \code{SpatRaster} of k-weighted betweenness (\code{betweenness_kweighted}),
-when requested.
-\item \code{fcon} – \code{SpatRaster} of connected habitat (\code{connected_habitat}), when
-requested.
-\item Additional metric or sensitivity \code{SpatRaster} layers named by their output
-identifier (e.g., \code{"btwn_qweighted"}, \code{"elasticity_quality"}).
-\item \code{outdirs} – named list mapping each output layer to its tile-level
-directory. For example, use \code{outdirs$btwn} and \code{outdirs$fcon} to access
-the default betweenness and connected-habitat tile directories.
-\item \code{diagnostics} – list recording the backend and parallel settings, output
-validation results, batch diagnostics, and the per-layer mosaic method.
-The \code{mosaic_method} map is present even when \code{mosaic = FALSE}, so it can be
-passed to \code{\link[=mosaic_conscape]{mosaic_conscape()}} during manual post-processing.
+\item \strong{Tiles with \code{mosaic = TRUE}:} an object of class \code{"ConScapeResults"},
+a named list with one \code{SpatRaster} per output layer (\code{fcon}, \code{btwn},
+\code{btwn_qweighted}, \code{criticality}, or a sensitivity layer such as
+\code{elasticity_quality}), plus:
+\itemize{
+\item \code{outdirs}: named list of the tile folder for each layer, for example
+\code{outdirs$fcon};
+\item \code{diagnostics}: a list recording the \code{backend}, \code{parallel},
+\code{parallel_R}, \code{distributed}, \code{workers}, and \code{blas_threads} settings as
+requested (so \code{distributed = TRUE} is recorded even when
+\code{parallel = FALSE}); \code{output_validation}, a check that every expected
+tile output exists; \code{batch}, the Julia batch report when one was
+written; and \code{mosaic_method}, the reassembly method for each layer.
+}
+\item \strong{Tiles with \code{mosaic = FALSE}:} a \code{"ConScapeResults"} object with
+\code{outdirs} and \code{diagnostics} only. \code{diagnostics$mosaic_method} tells you
+which \code{method} to pass to \code{\link[=mosaic_conscape]{mosaic_conscape()}} for each layer.
+\item \strong{Untiled \code{SpatRaster} inputs:} a multi-layer \code{SpatRaster} with one
+layer per output, named \code{fcon}, \code{btwn}, and so on. Read
+\code{attr(result, "ConScapeRtools_diagnostics")} for the run settings and
+output checks. The raster is stored in a temporary GeoTIFF that lasts
+for the current R session, separate from \code{out_dir}, so a later run that
+clears \code{out_dir} does not affect it. Save it with \code{\link[terra:writeRaster]{terra::writeRaster()}}
+to keep it.
 }
 
-When tiled inputs are used with \code{mosaic = FALSE}, the result contains
-\code{outdirs} and \code{diagnostics} without mosaicked raster elements. When run on a
-single untiled \code{SpatRaster}, returns a multi-layer
-\code{SpatRaster} with one layer per requested metric and/or sensitivity output,
-named by their output identifiers (e.g., \code{"btwn"}, \code{"fcon"},
-\code{"elasticity_quality"}). Use \code{attr(result, "ConScapeRtools_diagnostics")}
-to inspect the settings and output checks for an untiled run.
+\strong{How to read the output.} \code{fcon} is in units of source quality times
+target quality, so compare values within a run rather than across runs
+with different inputs. Summing \code{fcon} over the landscape gives a single
+index of connected habitat. \code{btwn} is a relative flow index: compare cells
+within a map, and look for narrow bands of high values that link habitat
+patches. Print the result for the layer names, call \code{summary()} for each
+layer's range, and use \code{plot()} to map them.
 }
 \description{
-Run ConScape on tiled landscapes produced by \code{\link[=conscape_prep]{conscape_prep()}} or on
-single, untiled rasters. Optionally uses parallel execution (in R or
-Julia) and can mosaic tile-level outputs back into continuous rasters.
-}
-\details{
-In typical workflows, rasters are prepared with \code{\link[=conscape_prep]{conscape_prep()}} and
-the resulting object is supplied via \code{conscape_prep}. This ensures that
-\code{target_qualities}, \code{source_qualities}, and \code{affinities} tiles share the
-same tiling scheme, that coarse-graining landmarks are aligned across tiles,
-and that a habitat mask and \code{tile_trim} value are available for mosaicking.
-Keep the prep tile directory, run output directory, and durable object or
-data directory separate. Both \code{\link[=conscape_prep]{conscape_prep()}} and \code{run_conscape()} can
-clear their respective working directories.
+\code{run_conscape()} runs the Julia library ConScape on every tile prepared by
+\code{\link[=conscape_prep]{conscape_prep()}}, or once on a single untiled landscape. It then
+reassembles the tile outputs into continuous rasters. Tiles can run one at
+a time or in parallel, in R or in Julia.
 
-When \code{conscape_prep} is \code{NULL}, the function can operate on:
+The default run returns two maps:
 \itemize{
-\item Directories of \verb{*.asc} tiles passed to \code{target_qualities},
-\code{source_qualities}, and \code{affinities}, or
-\item Three \code{SpatRaster} objects of identical extent and resolution passed to
-\code{target_qualities}, \code{source_qualities}, and \code{affinities}, in which case
-ConScape is run on the full (untiled) landscape.
+\item \code{fcon}, connected habitat: for each cell, its source quality times the
+proximity-weighted sum of target quality it can reach. High values mark
+habitat that is both good and well connected to other habitat.
+\item \code{btwn}, betweenness: how much of the movement between all sources and
+targets passes through each cell, weighted by source quality, target
+quality, and proximity. High values mark corridors and stepping stones.
+}
+}
+\section{Input forms}{
+Most analyses prepare tiles with \code{\link[=conscape_prep]{conscape_prep()}} and pass the result to
+\code{conscape_prep}. The prep object guarantees that the three inputs share one
+tile layout and landmark grid, and it supplies the habitat mask and target
+mode used during reassembly.
+
+Without a prep object, \code{run_conscape()} accepts either three \code{SpatRaster}
+objects, which run untiled, or three folders of tiles. Folders must hold
+the same non-empty set of \code{.asc} file names with matching single-layer
+geometry. Folders carry no record of the target mode, so automatic
+reassembly averages them (\code{method = "mosaic"}). Tiles built with
+\code{target_mode = "center"} must be added instead: pass the prep object, or
+set \code{mosaic = FALSE} and call \code{\link[=mosaic_conscape]{mosaic_conscape()}} with \code{method = "sum"}.
+Rasters reassembled from folders get no habitat mask, take their
+coordinate reference system from the first tile file, and skip the checks
+that stop criticality and sensitivity on center-mode tiles.
+
+Both \code{\link[=conscape_prep]{conscape_prep()}} and \code{run_conscape()} can clear their folders, so
+keep the tile folder, the run folder, and folders of durable files apart.
 }
 
-Directory inputs carry no target-mode metadata. Automatic mosaicking
-uses the legacy mean for these inputs. Pass the prep object for center
-targets so the runner sums contributions and applies the original mask.
-With only the directories available, set \code{mosaic = FALSE} and apply
-\code{\link[=mosaic_conscape]{mosaic_conscape()}} with \code{method = "sum"} to additive center outputs.
-
-When \code{parallel = TRUE}, parallelization is handled either in R (with
-\code{parallel_R = TRUE}, using \code{future}/\code{future.apply}) or in Julia (with
-\code{parallel_R = FALSE}). For Julia-level parallelism, the \code{distributed}
-argument selects between multithreading (\code{FALSE}, default) and distributed
-workers (\code{TRUE}).
-
-The default run computes \code{connected_habitat} and \code{betweenness_kweighted},
-corresponding to the historical \code{fcon} and \code{btwn} output layers. Additional
-metrics are requested with \code{metrics}. Connected habitat and both node
-betweenness measures share one sparse factorization and process at most
-128 targets per block for expected cost, free energy, survival probability
-and power mean proximity. Each block uses the full tile graph and weights.
-Summing by block can change the last floating-point digits.
-Least-cost connected habitat alone uses ConScape's \code{Grid} directly.
-Combining least-cost distance with k-weighted betweenness, requesting
-criticality or adding sensitivity can require full \code{GridRSP} matrices.
-Quality-weighted betweenness alone always uses blocks.
-Distributed execution keeps at most one tile solve active per worker.
-Each R worker initializes Julia once per assigned tile batch. BLAS thread
-limits apply in every classic execution mode.
-
-Directory inputs must have identical, non-empty sets of \code{.asc} filenames,
-with matching single-layer geometry in each triplet. For a prep object,
-these names must also match the files recorded as written during prep.
-Manifest and geometry errors are rejected before clearing output directories.
-Incomplete tile outputs or failed batch jobs stop
-automatic mosaicking; with \code{mosaic = FALSE}, inspect the warning and
-\code{diagnostics$output_validation} before using any output.
-
-\code{criticality} is a cell-removal effect, not a partial sum over center
-targets. It requires \code{connectivity_function = "expected_cost"} and cannot
-be requested with center-mode prep. Use an untiled run for landscape-level
-criticality, or full-mode tiles for explicitly tile-local estimates, which
-use mean reduction. On padded or masked tiles, criticality totals include
-only retained graph nodes. Missing padding would otherwise make the sum
-missing for every target.
-The classic ConScape graph retains its largest connected component. Runs
-now stop if that pruning would discard positive-quality cells with positive
-affinities. Analyze disconnected components separately rather than treating
-silently omitted habitat as zero connectivity.
-With \code{landmark > 1L}, partial blocks and landmarks outside the movement
-graph can change the reachable target-quality total. The runner warns
-when this happens and stops if all reachable target quality is lost.
-Use \code{landmark = 1L} to avoid these coarse-graining effects.
-
-Sensitivity outputs are requested by passing a \code{\link[=conscape_sensitivity]{conscape_sensitivity()}}
-specification to \code{sensitivity}. These surfaces are computed after the
-\code{GridRSP} object is built and written to directories named for the output,
-for example \code{"elasticity_quality"} or \code{"elasticity_affinity_cost_linked"}.
-Analytical sensitivity requires a ConScape installation that provides
-\code{ConScape.sensitivity}; when that function is unavailable the Julia runner
-stops with an explicit message. Source and target qualities must agree
-on retained nodes after masking, thresholding and any coarse graining.
-See \code{\link[=conscape_sensitivity]{conscape_sensitivity()}} for supported analytical combinations.
-The runner rejects unsupported settings before clearing outputs.
-Analytical quality sensitivity and eigenanalysis need a square matrix.
-If some retained nodes have zero quality, the runner warns and includes
-those nodes as zero-weight target columns for sensitivity. Allow memory
-for a full node-by-node matrix and additional solver work arrays.
-
-Tiled sensitivity uses the same tiling machinery as the default metric
-outputs but with two important constraints:
-\enumerate{
-\item The \code{\link[=conscape_prep]{conscape_prep()}} object \strong{must} be built with
-\code{target_mode = "full"}. The corrected \code{target_mode = "center"}
-(the new default for fcon / btwn) sets per-tile target qualities
-to a strict subset of source qualities, which violates the
-\code{target_equal_source = TRUE} precondition of ConScape's analytical
-sensitivity inside every tile. \code{run_conscape()} refuses
-\code{conscape_prep$target_mode == "center"} with sensitivity requested
-and tells you to recreate the prep with \code{target_mode = "full"}.
-\item Build the prep with \code{landmark = 1L} so that ConScape's
-\code{coarse_graining()} leaves target qualities equal to source
-qualities.
+\section{How tiles are combined}{
+Each output layer is reassembled with the method recorded in
+\code{diagnostics$mosaic_method}:
+\itemize{
+\item Connected habitat and both betweenness layers are additive. Under
+\code{target_mode = "center"}, each tile holds the contribution of its own
+center targets, so tiles are summed. Under \code{target_mode = "full"}, each
+tile holds a complete local estimate, so the tile centers are kept.
+\item Criticality and sensitivity layers describe changes in a tile-wide
+summary rather than sums over targets, so they always use
+\code{method = "mosaic"}.
 }
 
-Even with both constraints satisfied, tiled sensitivity is a
-tile-local approximation to landscape-level sensitivity: each tile
-computes the derivative of its own per-tile landscape summary, not
-the global one, and the mosaic step averages overlapping per-tile
-estimates. Assess how error changes as \code{tile_trim} (buffer) grows; see
-\code{tests/testthat/test-sensitivity-convergence.R}. For strict
-correctness, run sensitivity untiled when the landscape fits in a
-single graph.
-
-\code{run_conscape()} mosaics sensitivity surfaces with \code{method = "mosaic"}
-(mean) regardless of \code{target_mode}, because sensitivity outputs are
-tile-local landscape-summary derivatives rather than pairwise sums.
-Full-mode runs use mean reduction for both the connectivity and sensitivity
-layers. Center-mode runs support additive connectivity metrics only.
+When a prep object is supplied, reassembled rasters are \code{NA} wherever its
+habitat mask is 0.
 }
+
+\section{Parallel execution}{
+With \code{parallel = TRUE}, tiles run either in parallel R sessions
+(\code{parallel_R = TRUE}), in Julia threads (\code{parallel_R = FALSE},
+\code{distributed = FALSE}), or in separate Julia processes
+(\code{distributed = TRUE}). Each R worker starts Julia once for its batch of
+tiles, and each distributed worker solves one tile at a time. \code{blas_threads}
+applies in every mode.
+}
+
+\section{Computation}{
+Connected habitat and both betweenness measures share one sparse matrix
+factorization per tile. For expected cost, free energy distance, survival
+probability, and power mean proximity, targets are processed in blocks of
+at most 128 over the full tile graph. Summing by block can change the last
+floating-point digits. With \code{"least_cost_distance"}, connected habitat
+alone uses ConScape's \code{Grid} directly and quality-weighted betweenness
+alone uses blocks; any other set of metrics builds full \code{GridRSP}
+matrices. Criticality and sensitivity can also require full \code{GridRSP}
+matrices, so allow more memory for those runs.
+}
+
+\section{Checks before and after a run}{
+Most unsupported settings, mismatched tile sets, and geometry errors are
+rejected before any output folder is cleared. Two sensitivity checks run
+only after \code{out_dir} is cleared: R-parallel runs confirm that the
+sensitivity build is installed inside each worker, and the requirement
+that source and target qualities match is checked tile by tile.
+
+ConScape keeps only the largest connected part of the movement graph, so
+a run stops if that would discard cells with positive quality and positive
+affinity. Analyze disconnected parts separately rather than treating them
+as unconnected habitat. Each tile is pruned on its own, so habitat that
+connects to the rest of the landscape only through cells outside a tile's
+buffer can stop a tiled run even when the untiled run succeeds. Widening
+the buffer brings those connecting cells into the tile.
+
+A cell with zero affinity cannot be entered, so ConScape drops it from the
+graph without stopping the run, together with any quality it holds. A tile
+left with no reachable positive target, either because it has none or
+because every positive target cell has zero affinity, is skipped rather
+than solved. Julia writes empty outputs for it, read as \code{NA} in R, which
+count as zero when tiles are summed and are ignored when tiles are
+averaged. An untiled run in the same situation returns layers that are
+entirely \code{NA}.
+
+With \code{landmark > 1}, windows cut by the tile edge and landmarks that fall
+outside the movement graph can change the total reachable target quality.
+Julia prints a warning to the console when this happens and the run stops
+if all reachable target quality is lost. These console warnings are not R
+warnings, so \code{warnings()} does not list them, and R-parallel workers do
+not display them. Use \code{landmark = 1L} to avoid both effects.
+
+How a failed tile is handled depends on the execution mode. Serial and
+R-parallel runs stop with an R error at the first failed tile and return
+nothing. Julia-threaded and distributed runs record the failure in
+\code{conscape_batch_diagnostics.csv} inside \code{out_dir} and continue with the
+other tiles. Missing tile outputs or failed tiles then stop automatic
+reassembly. With \code{mosaic = FALSE} they produce an R warning instead, so
+check \code{diagnostics$output_validation} and \code{diagnostics$batch} before using
+any output.
+}
+
+\section{Criticality}{
+Criticality measures how much the total connected habitat in the graph
+falls when one cell is effectively removed: ConScape sets the cell's source
+and target qualities to 0 and its affinities to a value near 0. Values are
+computed for target cells only; other cells are \code{NA}. Criticality is not a
+sum over targets, so it cannot be split across tile centers. It requires
+\code{connectivity_function = "expected_cost"} and stops with
+\code{target_mode = "center"} preps. Run it untiled for landscape-level values,
+or on \code{target_mode = "full"} tiles for tile-local estimates. On padded or
+masked tiles, the totals include only cells retained in the graph.
+}
+
+\section{Sensitivity}{
+Sensitivity layers are written to folders named after the output, such as
+\code{"elasticity_quality"} or \code{"elasticity_affinity_cost_linked"}. They need
+the ConScape build installed by \code{\link[=conscape_sensitivity_setup]{conscape_sensitivity_setup()}}; without it,
+the Julia step stops with a message. Tiled sensitivity requires a prep
+built with \code{target_mode = "full"} and \code{landmark = 1L}, because ConScape's
+analytical sensitivity requires target qualities equal to source qualities
+in every tile. For the same reason, keep \code{target_threshold = 0} in
+\code{\link[=conscape_prep]{conscape_prep()}} for sensitivity preps, because the threshold is applied
+to the target raster only. Analytical quality sensitivity and
+eigenanalysis need a full node-by-node matrix, so allow memory for it. If
+some retained cells have zero quality, Julia prints a warning and keeps
+them as zero-weight targets.
+
+Tiled sensitivity remains a tile-local approximation: each tile
+differentiates its own tile-wide summary, not the landscape-wide one. Check
+how the estimates change as the buffer grows, and run sensitivity untiled
+whenever the landscape fits in one graph. See \code{\link[=conscape_sensitivity]{conscape_sensitivity()}} and
+\code{vignette("v04-sensitivity", package = "ConScapeRtools")}.
+}
+
 \examples{
 \dontrun{
 library(ConScapeRtools)
@@ -389,7 +389,7 @@ habitat <- terra::rast(s)
 a <- system.file("extdata", "affinity.asc", package = "ConScapeRtools")
 affinity <- terra::rast(a)
 
-jl_home <- "/path/to/julia/bin" # Update to your Julia installation
+jl_home <- "/path/to/julia/bin" # Sys.BINDIR in Julia
 analysis_dir <- file.path(tempdir(), "conscape_analysis")
 tile_dir <- file.path(analysis_dir, "tiles")
 object_dir <- file.path(analysis_dir, "saved_objects")
@@ -420,6 +420,8 @@ cs_serial <- run_conscape(out_dir        = file.path(analysis_dir, "serial_run")
                           theta          = td$theta,
                           distance_scale = td$distance_scale,
                           jl_home        = jl_home)
+cs_serial
+summary(cs_serial)
 
 ## R-parallel run
 cs_r <- run_conscape(out_dir        = file.path(analysis_dir, "r_parallel_run"),
@@ -461,17 +463,20 @@ cs_single <- run_conscape(out_dir          = file.path(analysis_dir, "untiled_ru
                           landmark         = 5L,
                           jl_home          = jl_home)
 
-plot(cs_serial$fcon - cs_single$fcon, main = "Tiled minus untiled")
-layerCor(c(cs_single$fcon, cs_serial$fcon), fun = "cor")
-layerCor(c(cs_single$btwn, cs_serial$btwn), fun = "cor")
+terra::plot(cs_serial$fcon - cs_single$fcon, main = "Tiled minus untiled")
+terra::layerCor(c(cs_single$fcon, cs_serial$fcon), fun = "cor")
+terra::layerCor(c(cs_single$btwn, cs_serial$btwn), fun = "cor")
 
 ## The experimental dev backend is disabled. Its retained API and repair
-## criteria are documented in Tiled_ConScape_Validation_and_Performance.
+## criteria are described in vignette("v03-validation-performance").
 }
 }
 \seealso{
-\code{\link[=conscape_prep]{conscape_prep()}}, \code{\link[=tile_design]{tile_design()}}, \code{\link[=mosaic_conscape]{mosaic_conscape()}},
-\code{\link[=conscape_sensitivity]{conscape_sensitivity()}}, \code{\link[=conscape_api_slots]{conscape_api_slots()}}
+\code{\link[=conscape_prep]{conscape_prep()}} for the previous step, \code{\link[=tile_design]{tile_design()}} for
+\code{theta} and \code{distance_scale}, \code{\link[=mosaic_conscape]{mosaic_conscape()}} for manual reassembly,
+\code{\link[=conscape_sensitivity]{conscape_sensitivity()}}, \code{\link[=conscape_api_slots]{conscape_api_slots()}}, and
+\code{\link[=plot.ConScapeResults]{plot.ConScapeResults()}}. The workflow is introduced in
+\code{vignette("v01-getting-started", package = "ConScapeRtools")}.
 }
 \author{
 Bill Peterman

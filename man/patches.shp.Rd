@@ -2,16 +2,37 @@
 % Please edit documentation in R/data.R
 \name{patches.shp}
 \alias{patches.shp}
-\title{Sample shapefile of target patches}
+\title{Example habitat-patch polygons}
 \format{
-A SHP file. Original CRS: UTM zone 17N.
+An ESRI shapefile (\code{patches.shp} with its \code{.shx}, \code{.dbf}, \code{.prj},
+and \code{.cpg} companion files) that \code{\link[terra:vect]{terra::vect()}} reads as a polygon
+\code{SpatVector}, projected in UTM zone 17N on the WGS84 datum
+(EPSG:32617). Patches range from about 0.31 to 4.98 square kilometers
+and cover about 109 square kilometers in total. The attribute table has
+four columns:
+\itemize{
+\item \code{Id}: numeric patch identifier.
+\item \code{gridcode}: a numeric code that equals 81 for every patch.
+\item \code{Shape_Leng}: patch perimeter in meters.
+\item \code{Shape_Area}: patch area in square meters.
+}
 }
 \description{
-A shapefile delineating potential habitat patches.
+A polygon shapefile of 171 habitat patches that fall within the extent of
+the example rasters. No package function requires it. It is included so
+you can try patch-based analyses, for example by converting the patches
+to a target-quality raster with \code{\link[terra:rasterize]{terra::rasterize()}}.
 }
 \examples{
-(f <- system.file("extdata", "patches.shp", package = "ConScapeRtools"))
-p <- terra::vect(f)
-terra::plot(p)
+f <- system.file("extdata", "patches.shp", package = "ConScapeRtools")
+patches <- terra::vect(f)
+patches
+habitat <- terra::rast(system.file("extdata", "suitability.asc",
+                                   package = "ConScapeRtools"))
+terra::plot(habitat, main = "Habitat patches over habitat quality")
+terra::plot(patches, add = TRUE, border = "black")
 
+}
+\seealso{
+\link{suitability.asc}, \link{affinity.asc}
 }

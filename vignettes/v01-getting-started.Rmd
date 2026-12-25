@@ -1,0 +1,412 @@
+---
+title: "01. Getting started with ConScapeRtools"
+author: "Bill Peterman"
+output:
+  rmarkdown::html_vignette:
+    number_sections: true
+    toc: true
+vignette: >
+  %\VignetteIndexEntry{01. Getting started with ConScapeRtools}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+# Draw raster maps with 32 colors rather than terra's default 100. The maps
+# look the same, and their stored images are smaller.
+options(terra.pal = terra::map.pal("viridis", 32))
+library(ConScapeRtools)
+library(terra)
+
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment  = "#>",
+  fig.width  = 6.5,
+  fig.height = 4.25,
+  warning  = FALSE,
+  message  = FALSE
+)
+
+# Steps that need Julia are shown with eval = FALSE so the vignette builds
+# without it. Where a later step needs their result, the recorded result is
+# loaded from the package instead.
+```
+
+# What ConScapeRtools does
+
+Landscape connectivity combines two kinds of information: where the habitat
+is, and how easily an animal can move between habitat patches. The Julia
+library ConScape (Van Moorter et al. 2023) measures connectivity with the
+randomized shortest-path framework (Van Moorter et al. 2021). In that
+framework, an individual moves through a grid of cells by a random walk that
+is biased toward low-cost routes. A single parameter, `theta`, sets the
+strength of that bias. Values near zero give a nearly random walk, and large
+values approach the single least-cost path.
+
+ConScape builds a graph in which every raster cell is a node, and it solves
+linear systems whose size grows with the number of cells and with the number
+of destination cells. Those systems soon exceed the memory of a desktop
+computer on large rasters. ConScapeRtools solves this by dividing the
+landscape into overlapping tiles. It runs ConScape on each tile in Julia,
+adds the tile results back together, and returns maps that match an untiled
+run except for movement that would have left a tile's buffer.
+
+The default run returns two maps:
+
+* **Connected habitat** (`fcon`). For each cell, its own habitat quality
+  multiplied by the habitat quality it can reach, where nearer habitat counts
+  more. High values mark habitat that is both good and well connected.
+* **Betweenness** (`btwn`). How much of the movement among all habitat cells
+  passes through each cell. High values mark corridors and stepping stones.
+
+This vignette walks through the whole workflow once. Later vignettes cover
+tile design, validation and scaling, and sensitivity analysis in depth.
+
+# Install the software
+
+ConScapeRtools has two parts: the R package, which prepares tiles and
+reassembles maps, and the Julia library ConScape, which does the numerical
+work.
+
+## The R package
+
+Install the development version from GitHub.
+
+```{r install-r, eval = FALSE}
+# install.packages("remotes")
+remotes::install_github("wpeterman/ConScapeRtools")
+```
+
+## Julia and ConScape
+
+Install Julia 1.10 or later from <https://julialang.org/downloads/>. Then
+install ConScape from a Julia session:
+
+```julia
+using Pkg
+Pkg.add("ConScape")
+```
+
+ConScapeRtools needs the path to the folder that holds the Julia
+executable. Run `Sys.BINDIR` in Julia to print it, and store it in R:
+
+```{r jl-home, eval = FALSE}
+# The folder printed by Sys.BINDIR in Julia. This is an example path.
+jl_home <- "C:/Users/you/AppData/Local/Programs/Julia-1.12.6/bin"
+
+# Start Julia, confirm that ConScape loads, and stop Julia again.
+conscape_julia_start(jl_home)
+conscape_julia_status()   # TRUE while the session is open
+conscape_julia_stop()
+```
+
+If ConScape is not yet installed, `conscape_julia_start(jl_home,
+install_libraries = TRUE)` installs it from R. Installation downloads
+packages, so it only happens when you ask for it. Sensitivity maps need a
+separate ConScape build, described in
+`vignette("v04-sensitivity", package = "ConScapeRtools")`.
+
+# The workflow in four steps
+
+| Step | Function | What it does | Needs Julia |
+|:-----|:---------|:-------------|:------------|
+| 1 | `tile_design()` | Turns a maximum movement distance into a decay scale and suggests tile center and buffer widths | Yes |
+| 2 | `conscape_prep()` | Checks the rasters, builds the tiles, and writes the tile files and a habitat mask | No |
+| 3 | `run_conscape()` | Runs ConScape on every tile and reassembles the output maps | Yes |
+| 4 | `summary()`, `plot()`, `terra::writeRaster()` | Inspects, maps, and saves the results | No |
+
+An optional step between 1 and 2, `window_design()`, translates the tile
+widths between map units and cells. `vignette("v02-tile-design", package =
+"ConScapeRtools")` explains it.
+
+# The three input rasters
+
+ConScape needs three rasters on one grid:
+
+* **Target qualities**: how valuable each cell is as a destination for
+  movement. Usually habitat quality or suitability.
+* **Source qualities**: how much each cell contributes as a starting point for
+  movement. Often the same raster as the target qualities.
+* **Affinities**: how easily an individual moves from a cell to its
+  neighbors. Higher values mean easier movement. ConScape converts affinities
+  into movement costs, by default with `cost = -log(affinity)`.
+
+Affinity is the opposite of resistance. If your movement layer is a
+resistance surface, convert it first, for example with `1 / resistance`, and
+rescale it so that values do not exceed 1. With the default cost function,
+affinities above 1 would give negative costs.
+
+ConScapeRtools uses ConScape's names for these inputs. `conscape_api_slots()`
+shows which argument fills each part of the model:
+
+```{r api-slots}
+slots <- conscape_api_slots()
+slots[, c("slot", "run_conscape", "conscape_prep")]
+```
+
+**How to read the table:** each row is one part of the ConScape model.
+`run_conscape` names the argument that sets it when you run ConScape, and
+`conscape_prep` names the matching argument when you build tiles. Older
+argument names, such as `hab_target`, still work and appear in parentheses.
+
+# Work through an example
+
+## Load the data
+
+The package includes two example rasters for a landscape of about 39 by 56
+km with 270 m cells, in UTM zone 17N. `suitability.asc` holds habitat
+suitability, used here as both source and target quality, and `affinity.asc`
+holds movement affinity.
+
+```{r load-data, fig.height = 3.6}
+habitat  <- rast(system.file("extdata", "suitability.asc",
+                             package = "ConScapeRtools"))
+affinity <- rast(system.file("extdata", "affinity.asc",
+                             package = "ConScapeRtools"))
+
+habitat
+plot(c(habitat, affinity), main = c("Habitat suitability", "Affinity"))
+```
+
+**How to read these maps:** suitability ranges from about 0.005 to 0.45, and
+affinity takes seven values between 0.0625 and 0.5. Both rasters share one
+grid, extent, and coordinate reference system, which `conscape_prep()`
+checks before it writes anything.
+
+## Calibrate distances with `tile_design()`
+
+Start from biology. Suppose the species can move about 1,200 m through ideal
+habitat. `tile_design()` builds a small, uniform landscape of ideal habitat,
+runs ConScape from its center cell, and chooses `distance_scale` so that
+proximity, the weight given to a destination, has fallen to 0.025 at 1,200 m.
+It then suggests a buffer wide enough that proximity at its edge is below
+`trim_threshold`, and a tile center width.
+
+```{r tile-design, eval = FALSE}
+td <- tile_design(
+  r_mov          = affinity,
+  r_target       = habitat,
+  max_d          = 1200,    # maximum movement distance, in meters
+  theta          = 0.1,     # path randomness
+  jl_home        = jl_home,
+  trim_threshold = 0.05,    # proximity allowed at the buffer edge
+  landmark       = 5L       # coarse-graining window, in cells
+)
+```
+
+This vignette loads the result of that call, which is stored in the package:
+
+```{r recorded-calibration}
+td <- readRDS(system.file("extdata", "validation", "calibration.rds",
+                          package = "ConScapeRtools"))
+td
+```
+
+**How to read the output:**
+
+* `distance_scale` (about 3.83) sets how fast proximity decays:
+  proximity equals `exp(-cost / distance_scale)`. It is measured in
+  movement-cost units, not meters, so pass it to `run_conscape()` unchanged.
+* `theta` is the value used for calibration. Pass the same value to
+  `run_conscape()`, because `distance_scale` is only valid for this `theta`.
+* `tile_d` (5,400 m, 20 cells) is the width of each tile center, and
+  `tile_trim` (1,350 m, 5 cells) is the buffer added to every side of it.
+  Both have been rounded up to multiples of `landmark`.
+* `expected tiles` is the number of tiles planned for the full landscape,
+  and `area factor` (2.25) is the area of a buffered tile divided by the
+  area of its center.
+
+## Build tiles with `conscape_prep()`
+
+To keep this example quick, crop a 40 by 40 cell corner of the landscape.
+With 20-cell centers, the crop divides into four tiles.
+
+```{r crop}
+demo_extent <- ext(
+  xmin(habitat), xmin(habitat) + 40 * res(habitat)[1],
+  ymax(habitat) - 40 * res(habitat)[2], ymax(habitat)
+)
+habitat_demo  <- crop(habitat,  demo_extent, snap = "near")
+affinity_demo <- crop(affinity, demo_extent, snap = "near")
+dim(habitat_demo)
+```
+
+`conscape_prep()` writes the tiles to a working folder. Treat that folder as
+disposable, because `clear_dir = TRUE` deletes everything inside it.
+
+```{r prep}
+prep <- conscape_prep(
+  tile_d    = td$tile_d,       # center width from tile_design()
+  tile_trim = td$tile_trim,    # buffer width from tile_design()
+  asc_dir   = file.path(tempdir(), "v01_tiles"),
+  r_target  = habitat_demo,    # target qualities
+  r_src     = habitat_demo,    # source qualities
+  r_mov     = affinity_demo,   # affinities
+  landmark  = td$landmark,     # same landmark as tile_design()
+  clear_dir = TRUE,
+  progress  = FALSE
+)
+
+summary(prep)[1:6, ]
+```
+
+**How to read the output:** four tiles were written and none was skipped.
+`tile_trim` is the effective buffer width after rounding, which
+`run_conscape()` uses when it reassembles the tiles. `target_threshold` is
+0, so every cell with a non-missing suitability counts as habitat.
+
+The tile outlines show how the landscape was divided:
+
+```{r tile-map, fig.height = 4.5}
+plot(habitat_demo, main = "Tile centers on the demo crop")
+lines(prep$cs_tiles, lwd = 2)
+text(crds(centroids(prep$cs_tiles)), labels = prep$cs_tiles$tile_id)
+```
+
+**How to read this map:** each square is a tile center, 20 by 20 cells.
+When ConScape solves a tile, it also sees a 5-cell buffer around the center,
+so neighboring tiles overlap. By default only the center cells act as
+destinations (targets) in each tile, and every cell is a target in exactly
+one tile. That is why the tile results can simply be added together.
+
+The `tile_diagnostics` table counts the cells in each buffered tile:
+
+```{r tile-diagnostics}
+prep$tile_diagnostics[, c("idx", "ncell", "n_positive_target",
+                          "n_positive_output_target", "written")]
+```
+
+**How to read the table:** each buffered tile holds 900 cells (30 by 30),
+but the parts that fall outside the crop are empty padding, so 625 cells
+carry habitat. Of those, the 400 center cells are the targets that ConScape
+solves for (`n_positive_output_target`). Fewer targets means less work per
+tile.
+
+## Run ConScape with `run_conscape()`
+
+`run_conscape()` starts Julia, solves each tile, and reassembles the maps.
+Pass `theta` and `distance_scale` from the calibration.
+
+```{r run, eval = FALSE}
+cs <- run_conscape(
+  conscape_prep  = prep,
+  out_dir        = file.path(tempdir(), "v01_run"),
+  theta          = td$theta,
+  distance_scale = td$distance_scale,
+  jl_home        = jl_home
+)
+```
+
+Keep `out_dir` separate from the tile folder and from any folder that holds
+data or saved objects, because `run_conscape()` also clears its output
+folder before writing.
+
+## Read the results
+
+The result is a `ConScapeResults` object that holds one raster per output
+layer, the folders of the tile outputs, and a record of the run.
+
+```{r read-results, eval = FALSE}
+cs            # lists the raster layers and output folders
+summary(cs)   # dimensions and value range of each layer
+plot(cs)      # maps fcon and btwn side by side
+```
+
+**How to read the maps:**
+
+* `fcon` is in units of source quality times target quality. Compare cells
+  within one map, or runs that use the same inputs and parameters. Its sum
+  over the landscape is a single total of connected habitat.
+* `btwn` is a relative index of movement flow. Look for narrow bands of high
+  values that link habitat patches; these are candidate corridors.
+* Both maps are `NA` outside the habitat mask written by `conscape_prep()`.
+
+## Save the results
+
+The rasters in `cs` live in temporary files that last for the current R
+session. Save the layers you need in a folder outside both working folders.
+
+```{r save, eval = FALSE}
+results_dir <- "conscape_results"
+dir.create(results_dir, showWarnings = FALSE)
+writeRaster(cs$fcon, file.path(results_dir, "fcon.tif"), overwrite = TRUE)
+writeRaster(cs$btwn, file.path(results_dir, "btwn.tif"), overwrite = TRUE)
+```
+
+# Before you scale up
+
+* Confirm that the movement raster holds affinities, not resistance, with
+  values no greater than 1.
+* Choose `max_d` from the species' biology and `theta` from how directed you
+  expect movement to be, then calibrate with `tile_design()`.
+* Run the workflow on a small crop first, and compare the tiled result with
+  an untiled run of the same crop.
+  `vignette("v03-validation-performance", package = "ConScapeRtools")` shows
+  how.
+* Keep the tile and run folders disposable, and store data, saved objects,
+  and final maps elsewhere.
+
+# Quick reference
+
+The full workflow in one block.
+
+```{r full-workflow, eval = FALSE}
+library(ConScapeRtools)
+library(terra)
+
+# 1. Load the rasters
+habitat  <- rast(system.file("extdata", "suitability.asc", package = "ConScapeRtools"))
+affinity <- rast(system.file("extdata", "affinity.asc", package = "ConScapeRtools"))
+jl_home  <- "/path/to/julia/bin"   # Sys.BINDIR in Julia
+
+# 2. Calibrate distances and tile widths
+td <- tile_design(r_mov = affinity, r_target = habitat, max_d = 1200,
+                  theta = 0.1, jl_home = jl_home, landmark = 5L)
+
+# 3. Build the tiles
+prep <- conscape_prep(tile_d = td$tile_d, tile_trim = td$tile_trim,
+                      asc_dir = "conscape_tiles", r_target = habitat,
+                      r_src = habitat, r_mov = affinity,
+                      landmark = td$landmark, clear_dir = TRUE)
+
+# 4. Run ConScape and reassemble the maps
+cs <- run_conscape(conscape_prep = prep, out_dir = "conscape_run",
+                   theta = td$theta, distance_scale = td$distance_scale,
+                   jl_home = jl_home)
+
+# 5. Inspect and save
+summary(cs)
+plot(cs)
+writeRaster(cs$fcon, "fcon.tif")
+```
+
+## Summary of key functions
+
+| Function | Purpose |
+|:---------|:--------|
+| `conscape_julia_start()` | Start Julia and confirm that ConScape loads |
+| `tile_design()` | Calibrate `distance_scale` and suggest tile center and buffer widths |
+| `conscape_prep()` | Build the tiles and write the tile files and habitat mask |
+| `run_conscape()` | Run ConScape on every tile and reassemble the maps |
+| `summary()`, `plot()` | Inspect and map the results |
+| `conscape_api_slots()` | Translate argument names to ConScape's vocabulary |
+
+# Where to go next
+
+| If you want to | Read |
+|:---------------|:-----|
+| Choose `theta`, `distance_scale`, tile widths, and the target mode | `vignette("v02-tile-design", package = "ConScapeRtools")` |
+| Check tiled results against an untiled run and run large landscapes in parallel | `vignette("v03-validation-performance", package = "ConScapeRtools")` |
+| Map where changes in quality or permeability matter most | `vignette("v04-sensitivity", package = "ConScapeRtools")` |
+| Look up a term used in these vignettes | `?"ConScapeRtools-glossary"` |
+
+# References
+
+- Van Moorter, B., I. Kivimäki, A. Noack, R. Devooght, M. Panzacchi, K. R.
+  Hall, P. Leleux, and M. Saerens. 2023. Accelerating advances in landscape
+  connectivity modelling with the ConScape library. Methods in Ecology and
+  Evolution 14:133--145. <https://doi.org/10.1111/2041-210X.13850>
+
+- Van Moorter, B., I. Kivimäki, M. Panzacchi, and M. Saerens. 2021. Defining
+  and quantifying effective connectivity of landscapes for species'
+  movements. Ecography. <https://doi.org/10.1111/ecog.05351>

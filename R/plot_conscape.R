@@ -1,15 +1,25 @@
-#' @title Plot Method for ConScapeResults Objects
-#' @description Plot raster outputs stored in a `"ConScapeResults"` object.
+#' @title Map the output layers of a ConScape run
+#' @description
+#' Draws the raster layers stored in a `"ConScapeResults"` object, two maps
+#' per row, each titled with a readable layer name (for example, "Connected
+#' Habitat" for `fcon`).
 #'
-#' @param x A `"ConScapeResults"` object returned by [run_conscape()] when
-#'   tiled outputs are mosaicked.
-#' @param layers Optional character vector naming raster outputs to plot. If
-#'   `NULL` (default), all `SpatRaster` elements in `x` are plotted. Common
-#'   layer names include `"btwn"`, `"fcon"`, `"btwn_qweighted"`,
-#'   `"criticality"`, and sensitivity names such as `"elasticity_quality"`.
-#' @param ... Additional arguments passed to `terra::plot`
+#' @param x A `"ConScapeResults"` object returned by [run_conscape()] for a
+#'   tiled run with `mosaic = TRUE`.
+#' @param layers Optional character vector of layer names to map. Default
+#'   `NULL` maps every raster layer in `x`. Layer names include `"fcon"`,
+#'   `"btwn"`, `"btwn_qweighted"`, `"criticality"`, and sensitivity layers
+#'   such as `"elasticity_quality"`.
+#' @param ... Further arguments passed to [terra::plot()], such as `col` or
+#'   `range`.
 #'
-#' @return Invisibly returns `x` after plotting the selected rasters.
+#' @details
+#' Each layer is drawn with its own color scale, so colors are not comparable
+#' between panels. Pass a shared `range` to compare two layers on one scale.
+#' Untiled runs return a multi-layer `SpatRaster` rather than a
+#' `"ConScapeResults"` object; map those with [terra::plot()].
+#'
+#' @return `x`, invisibly. The function is called for its plot.
 #'
 #' @examples
 #' r <- terra::rast(nrows = 3, ncols = 3)
@@ -17,6 +27,8 @@
 #' cs_results <- structure(list(fcon = r), class = "ConScapeResults")
 #' plot(cs_results)
 #'
+#' @seealso [run_conscape()], [conscape_s3_methods] for `print()` and
+#'   `summary()`.
 #' @importFrom terra plot
 #' @importFrom graphics par mtext title
 #' @method plot ConScapeResults

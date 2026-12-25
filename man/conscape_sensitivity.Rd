@@ -2,7 +2,7 @@
 % Please edit documentation in R/conscape_api.R
 \name{conscape_sensitivity}
 \alias{conscape_sensitivity}
-\title{Configure ConScape sensitivity outputs}
+\title{Specify sensitivity and elasticity outputs}
 \usage{
 conscape_sensitivity(
   wrt = c("Q", "A&C=f(A)"),
@@ -16,108 +16,162 @@ conscape_sensitivity(
 )
 }
 \arguments{
-\item{wrt}{Character vector describing the local perturbation target.
-Supported values are \code{"Q"} (habitat quality), \code{"A"} (affinity),
-\code{"C"} (cost), \code{"A&C=f(A)"} (linked affinity-to-cost change), and
-\code{"C&A=f(C)"} (linked cost-to-affinity change).}
+\item{wrt}{Character vector naming the perturbed quantities: any of \code{"Q"}
+(habitat quality), \code{"A"} (affinity), \code{"C"} (cost), \code{"A&C=f(A)"}
+(affinity with linked cost), and \code{"C&A=f(C)"} (cost with linked
+affinity). Duplicates are dropped. Default \code{c("Q", "A&C=f(A)")}, one
+habitat-quality layer and one linked-permeability layer.}
 
-\item{landscape_measure}{Summary of the landscape matrix: \code{"sum"} or
-\code{"eigenanalysis"}.}
+\item{landscape_measure}{Character string naming the landscape summary
+that is differentiated: \code{"sum"} (default), the total of the landscape
+matrix, or \code{"eigenanalysis"}, its dominant eigenvalue. Prefer \code{"sum"}
+for tiled runs.}
 
-\item{unitless}{Logical. If \code{TRUE}, return proportional sensitivities
-(elasticities). If \code{FALSE}, return raw unit-change sensitivities.}
+\item{unitless}{Logical. If \code{TRUE} (default), return elasticities, the
+response to a proportional change at each cell. If \code{FALSE}, return raw
+sensitivities, the response to a one-unit change.}
 
-\item{method}{\code{"analytical"} uses \code{ConScape.sensitivity}; \code{"simulation"}
-uses \code{ConScape.sensitivity_simulation}.}
+\item{method}{Character string. \code{"analytical"} (default) uses
+\code{ConScape.sensitivity} and computes exact derivatives in one pass.
+\code{"simulation"} uses \code{ConScape.sensitivity_simulation}, which perturbs
+nodes or edges one at a time. Simulation supports more settings but can
+be much slower.}
 
-\item{one_out_of}{Integer subsampling interval used only for simulation.}
+\item{one_out_of}{Positive integer. Simulation only: perturb one of every
+\code{one_out_of} nodes or edges to save time. Default \code{1L} perturbs all of
+them.}
 
-\item{diagvalue}{Optional diagonal value passed to ConScape. Use \code{NULL} for
-ConScape's default.}
+\item{diagvalue}{Optional single number for the diagonal of the proximity
+matrix, the proximity of each cell to itself. \code{NULL} (default) keeps
+ConScape's diagonal. Analytical quality sensitivity and eigenanalysis
+ignore custom values, so use \code{method = "simulation"} when you need one.}
 
 \item{target_equal_source}{Logical passed to ConScape. The current
-sensitivity implementation requires \code{TRUE}. The runner also checks
-the retained qualities for equality after masking and thresholding.}
+sensitivity implementation requires \code{TRUE} (default). \code{\link[=run_conscape]{run_conscape()}}
+also checks that the retained source and target qualities agree after
+masking and thresholding.}
 
-\item{require_landmark_one}{Logical. If \code{TRUE} (default),
-\code{\link[=run_conscape]{run_conscape()}} requires \code{landmark = 1L} for sensitivity runs so that
-ConScape's target qualities are not changed by coarse graining.}
+\item{require_landmark_one}{Logical. If \code{TRUE} (default), \code{\link[=run_conscape]{run_conscape()}}
+requires \code{landmark = 1L} for sensitivity runs, so coarse graining cannot
+change target quality.}
 }
 \value{
-An object of class \code{"ConScapeSensitivitySpec"}.
+An object of class \code{"ConScapeSensitivitySpec"}, a list with one
+element per argument after validation: \code{wrt} (unique values),
+\code{landscape_measure}, \code{unitless}, \code{method}, \code{one_out_of} (as an integer),
+\code{diagvalue}, \code{target_equal_source}, and \code{require_landmark_one}. Pass it
+to the \code{sensitivity} argument of \code{\link[=run_conscape]{run_conscape()}}. Its \code{print()} and
+\code{summary()} methods (\link{conscape_s3_methods}) list the settings.
 }
 \description{
-Creates a sensitivity specification for \code{\link[=run_conscape]{run_conscape()}}. Analytical
-sensitivity is available when the installed Julia ConScape package provides
-\code{ConScape.sensitivity}, currently on the ConScape \code{sensitivity} branch or a
-future release containing that function. Install that build once per machine
-with \code{\link[=conscape_sensitivity_setup]{conscape_sensitivity_setup()}}; the default registered ConScape package
-does not include these functions.
+Creates a sensitivity specification for the \code{sensitivity} argument of
+\code{\link[=run_conscape]{run_conscape()}}. A sensitivity surface shows, cell by cell, how much a
+landscape-wide connectivity summary would change if habitat quality,
+movement affinity, or movement cost changed at that cell. Use these maps to
+find where restoration or degradation would matter most for connectivity.
+
+Sensitivity needs a ConScape build that provides \code{ConScape.sensitivity}.
+That build lives on the ConScape \code{sensitivity} branch and is not part of the
+registered release. Install it once per machine with
+\code{\link[=conscape_sensitivity_setup]{conscape_sensitivity_setup()}}.
 }
-\details{
-Sensitivity analysis asks how a landscape-level connectivity summary changes
-when a local component of the landscape is perturbed. The \code{wrt} argument
-controls which component is perturbed:
+\section{What is perturbed}{
+The \code{wrt} ("with respect to") argument names the local quantity that
+changes:
 \itemize{
-\item \code{"Q"} evaluates sensitivity to habitat quality.
-\item \code{"A"} evaluates sensitivity to affinities/permeability.
-\item \code{"C"} evaluates sensitivity to movement costs.
-\item \code{"A&C=f(A)"} evaluates the linked case where changing affinity also changes
-cost through the chosen cost transformation.
-\item \code{"C&A=f(C)"} evaluates the reverse linked case.
+\item \code{"Q"}: habitat quality at the cell.
+\item \code{"A"}: the affinities of the cell's graph edges, holding costs fixed.
+\item \code{"C"}: the costs of the cell's graph edges, holding affinities fixed.
+\item \code{"A&C=f(A)"}: affinity, with cost following through the chosen
+\code{cost_function} of \code{\link[=run_conscape]{run_conscape()}}. Because costs are derived from
+affinities, this linked form usually matches how a real change in
+permeability would act.
+\item \code{"C&A=f(C)"}: cost, with affinity following through the inverse of the
+cost function.
 }
 
-The default \code{unitless = TRUE} returns elasticities: sensitivities scaled by
-the value of the perturbed quantity. These are usually easier to compare
-across habitat-quality and movement surfaces because they describe response
-to proportional change. Set \code{unitless = FALSE} for raw unit-change
-sensitivities.
+Each requested value becomes one output layer, named by its form and
+target: for example \code{elasticity_quality} for \code{"Q"} and
+\code{elasticity_affinity_cost_linked} for \code{"A&C=f(A)"}. With
+\code{unitless = FALSE} the prefix is \code{sensitivity_} instead of \code{elasticity_}.
+The other names end in \code{affinity}, \code{cost}, and \code{cost_affinity_linked}.
+}
 
-For tiled workflows, sensitivity is computed independently within each tile
-and then mosaicked by \code{\link[=run_conscape]{run_conscape()}}. Two preconditions apply:
+\section{How to read sensitivity and elasticity}{
+A sensitivity is the derivative of the landscape summary with respect to
+the perturbed quantity at one cell, in summary units per unit of that
+quantity. With the default \code{unitless = TRUE}, ConScape multiplies each
+derivative by the current value of the perturbed quantity at the cell. The
+result, an elasticity, is the response to a proportional change: raising
+the quantity at a cell by 1 percent changes the landscape summary by about
+0.01 times the cell's elasticity, in the summary's own units. Elasticities
+put quality, affinity, and cost on a common footing, so their maps can be
+compared directly. Positive values mark cells where an increase would add
+connectivity, and negative values mark cells where it would remove some.
+A high value does not mean a cell is well connected now. It means the
+landscape summary responds strongly to change there.
+
+\code{landscape_measure} chooses the summary. \code{"sum"} adds up the landscape
+matrix, which is the total connected habitat over all source cells.
+\code{"eigenanalysis"} uses its dominant eigenvalue, a summary related to
+metapopulation capacity. Eigenvalue summaries depend on the whole
+landscape, so they are hard to approximate with tiles.
+}
+
+\section{Analytical or simulated derivatives}{
+The analytical method on the current sensitivity branch supports affinity
+and cost derivatives with \code{connectivity_function = "expected_cost"}, or with
+\code{"survival_probability"} or \code{"power_mean_proximity"} when \code{theta = 1}.
+Analytical quality sensitivity with survival probability also needs
+\code{theta = 1}. Analytical linked derivatives need \code{cost_function = "minuslog"}, or \code{"inverse"} for \code{"A&C=f(A)"} only. Use
+\code{method = "simulation"} for other connectivity settings, for the reverse
+link with inverse costs, or to apply a custom proximity diagonal to quality
+sensitivity or eigenanalysis. Simulation perturbs nodes or edges one at a
+time and can need many graph solves, so try it on a small crop first.
+Linked derivatives always need a named cost function, and the reverse link
+cannot use the odds transformations because their inverses do not recover
+the original affinities. \code{\link[=run_conscape]{run_conscape()}} checks these combinations before
+it removes any output.
+}
+
+\section{Tiled sensitivity}{
+With tiles, each tile computes the derivative of its own landscape
+summary. \code{\link[=run_conscape]{run_conscape()}} trims the buffer from each tile before combining
+them, so each cell takes the estimate from the tile whose center contains
+it. Two preconditions apply:
 \enumerate{
-\item The \code{\link[=conscape_prep]{conscape_prep()}} object must be built with
-\code{target_mode = "full"}. The new default \code{target_mode = "center"}
-(which fcon / btwn rely on) sets per-tile target qualities to a
-strict subset of source qualities; ConScape's sensitivity API
-assumes target equals source per cell, which is violated inside
-every center-mode tile. \code{\link[=run_conscape]{run_conscape()}} refuses the combination
-and tells you to recreate the prep with \code{target_mode = "full"}.
-\item Build the prep with \code{landmark = 1L} so that coarse graining does
-not alter target qualities.
+\item Build the \code{\link[=conscape_prep]{conscape_prep()}} object with \code{target_mode = "full"}. Center
+mode restricts each tile's targets to its center cells, which breaks
+ConScape's requirement that target quality equals source quality.
+\code{\link[=run_conscape]{run_conscape()}} refuses a center-mode prep when sensitivity is
+requested.
+\item Build the prep with \code{landmark = 1L}, so coarse graining leaves target
+quality equal to source quality.
 }
 
-Even with both preconditions satisfied, tiled sensitivity is a
-tile-local approximation to landscape-level sensitivity. Each tile
-computes the derivative of its own per-tile landscape summary, not
-the global one, and \code{\link[=run_conscape]{run_conscape()}} mean-mosaics overlapping
-per-tile estimates. Assess how error changes as the buffer grows; see
-\code{tests/testthat/test-sensitivity-convergence.R} for a reproducible
-convergence sweep. Use \code{landscape_measure = "sum"} for the most
-defensible tiled estimator. \code{landscape_measure = "eigenanalysis"}
-is available through ConScape but should be interpreted cautiously
-because eigenvalue summaries are intrinsically global. For strict
-correctness, run sensitivity untiled when the landscape fits in a
-single graph.
-
-The current ConScape branch supports analytical movement and cost
-derivatives for \code{"expected_cost"}, and for \code{"survival_probability"} or
-\code{"power_mean_proximity"} at \code{theta = 1}. Analytical survival probability
-also requires \code{theta = 1} for quality. Analytical linked derivatives use
-\code{"minuslog"} or, for \code{"A&C=f(A)"} only, \code{"inverse"}. Use
-\code{method = "simulation"} for other connectivity settings, for reverse
-linkage with inverse costs, or to change the proximity diagonal in
-quality sensitivity or eigenanalysis. Simulation perturbs individual
-nodes or edges and can require many solves. Both methods require a named
-cost transformation for linked derivatives. Reverse linkage excludes
-the odds transformations because their upstream inverses do not recover
-the original affinities.
+Even with both preconditions met, tiled sensitivity approximates the
+landscape-level derivative. Use \code{landscape_measure = "sum"}, compare
+results as the buffer grows, and run untiled when the landscape fits in a
+single graph. \code{vignette("v04-sensitivity", package = "ConScapeRtools")}
+walks through untiled and tiled sensitivity runs.
 }
+
 \examples{
-sens <- conscape_sensitivity(wrt = c("Q", "A&C=f(A)"))
-sens$wrt
-sens$unitless
+# Default: elasticities for habitat quality and linked permeability
+sens <- conscape_sensitivity()
+sens
 
+# Raw (per-unit) sensitivity to affinity alone
 raw_sens <- conscape_sensitivity(wrt = "A", unitless = FALSE)
-raw_sens$unitless
+summary(raw_sens)
+}
+\references{
+Kivimäki, I., Van Moorter, B., and Saerens, M. (2024). Sensitivity to
+network perturbations in the randomized shortest paths framework: theory
+and applications in ecological connectivity. \emph{Journal of Physics:
+Complexity}. \doi{10.1088/2632-072X/ad4841}
+}
+\seealso{
+\code{\link[=run_conscape]{run_conscape()}}, \code{\link[=conscape_sensitivity_setup]{conscape_sensitivity_setup()}}, and
+\code{vignette("v04-sensitivity", package = "ConScapeRtools")}.
 }

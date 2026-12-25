@@ -2,41 +2,53 @@
 % Please edit documentation in R/conscape_api.R
 \name{conscape_api_slots}
 \alias{conscape_api_slots}
-\title{Inspect ConScape API slot names}
+\title{Map ConScapeRtools arguments to ConScape slots}
 \usage{
 conscape_api_slots()
 }
 \value{
-A data frame with one row per ConScape slot, and columns \code{slot}
-(ConScape name), \code{run_conscape} (R argument in \code{\link[=run_conscape]{run_conscape()}}),
-\code{conscape_prep} (R argument in \code{\link[=conscape_prep]{conscape_prep()}}), and \code{julia} (Julia
-expression populated by the slot).
+A data frame with one row per ConScape slot and four character
+columns:
+\itemize{
+\item \code{slot}: the ConScape name of the model component.
+\item \code{run_conscape}: the \code{\link[=run_conscape]{run_conscape()}} argument that sets it, with any
+deprecated alias in parentheses.
+\item \code{conscape_prep}: the \code{\link[=conscape_prep]{conscape_prep()}} argument that sets it, or a note
+that the value is supplied to \code{\link[=run_conscape]{run_conscape()}} instead.
+\item \code{julia}: the Julia expression or function that receives the value.
+}
 }
 \description{
-Returns a crosswalk between the R-facing argument names used in this package
-and the Julia-side ConScape slots and functions they populate. Useful for
-understanding how ConScapeRtools parameters map to the underlying ConScape
-model.
+Returns a lookup table that links each argument of \code{\link[=run_conscape]{run_conscape()}} and
+\code{\link[=conscape_prep]{conscape_prep()}} to the part of the ConScape model it fills in Julia. Use
+it to translate between this package's argument names and the names used
+in the ConScape documentation and papers.
 }
 \details{
-ConScapeRtools uses ConScape-aligned argument names as the primary interface:
-\code{target_qualities}, \code{source_qualities}, \code{affinities}, and \code{distance_scale}
-in \code{\link[=run_conscape]{run_conscape()}}, and \code{r_target}, \code{r_src}, \code{r_mov} in \code{\link[=conscape_prep]{conscape_prep()}}.
-The legacy names (\code{hab_target}, \code{hab_src}, \code{mov_prob}, and \code{exp_d}) are
-retained as deprecated aliases for backwards compatibility.
+ConScapeRtools follows ConScape's vocabulary. \code{\link[=run_conscape]{run_conscape()}} takes
+\code{target_qualities}, \code{source_qualities}, \code{affinities}, and \code{distance_scale},
+and \code{\link[=conscape_prep]{conscape_prep()}} takes the matching rasters as \code{r_target}, \code{r_src},
+and \code{r_mov}. The older names \code{hab_target}, \code{hab_src}, \code{mov_prob}, and
+\code{exp_d} still work as deprecated aliases.
 
-In ConScape terminology, habitat rasters supply source and target qualities,
-while the movement raster is an affinity/permeability surface that is
-converted into a sparse graph adjacency matrix. Connected habitat and both
-node betweenness measures can use target blocks. See \code{\link[=run_conscape]{run_conscape()}} for
-the combinations that require a full \code{GridRSP}. Movement costs are derived
-from affinities via a named transformation (e.g., \code{"minuslog"}) or a custom
-Julia lambda string.
+In ConScape, the habitat rasters supply source and target qualities, and the
+movement raster supplies affinities, which Julia converts into a sparse
+graph of moves between neighboring cells. Movement costs come from the
+affinities through a named transformation such as \code{"minuslog"} or through a
+custom Julia function. Connected habitat and both betweenness measures are
+computed in blocks of targets. See \code{\link[=run_conscape]{run_conscape()}} for the requests that
+need a full \code{GridRSP} matrix instead.
+
+\strong{How to read the table:} each row is one ConScape concept. Read across to
+find the argument that sets it in \code{\link[=run_conscape]{run_conscape()}}, the argument that sets
+it in \code{\link[=conscape_prep]{conscape_prep()}} (or a note that only \code{\link[=run_conscape]{run_conscape()}} sets it), and
+the Julia object or function that receives the value.
 }
 \examples{
 slots <- conscape_api_slots()
-slots[, c("slot", "run_conscape")]
+slots[, c("slot", "run_conscape", "conscape_prep")]
 }
 \seealso{
-\code{\link[=run_conscape]{run_conscape()}}, \code{\link[=conscape_prep]{conscape_prep()}}, \code{\link[=conscape_sensitivity]{conscape_sensitivity()}}
+\code{\link[=run_conscape]{run_conscape()}}, \code{\link[=conscape_prep]{conscape_prep()}}, \code{\link[=conscape_sensitivity]{conscape_sensitivity()}}, and
+\link{ConScapeRtools-glossary} for definitions of each slot.
 }

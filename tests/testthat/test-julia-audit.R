@@ -88,3 +88,61 @@ test_that("all classic execution modes agree for asymmetric qualities and edge t
     ", Main, :(isdefined(Main, :safe_conscape)))")))
   expect_true(all(out$diagnostics$output_validation$ok))
 })
+
+test_that("the empty-target check counts only targets that survive pruning", {
+  # Static guard, no Julia required. ConScape keeps target values at pruned
+  # cells, so counting stored entries anywhere in the grid let a tile whose
+  # only positive targets have zero affinity reach the solver, which then
+  # stopped with "No retained target nodes".
+  conscape_file <- system.file("extdata", "conscape.jl", package = "ConScapeRtools")
+  conscape <- paste(readLines(conscape_file, warn = FALSE), collapse = "\n")
+  expect_match(conscape, "retained_nodes = g.id_to_grid_coordinate_list", fixed = TRUE)
+  expect_match(conscape, "has_targets(x) = any(i -> x[i] > 0.0, retained_nodes)", fixed = TRUE)
+  expect_false(grepl("(nnz(x) > 0)", conscape, fixed = TRUE))
+  expect_match(conscape, 'return "skipped_empty_targets"', fixed = TRUE)
+})
+
+test_that("a tile whose only targets have zero affinity is skipped, not fatal", {
+  skip_on_cran()
+  skip_if_not(identical(Sys.getenv("RUN_CONSCAPERTOOLS_INTEGRATION"), "true"),
+               "Set RUN_CONSCAPERTOOLS_INTEGRATION=true for Julia regression tests.")
+  jl_home <- Sys.getenv("CONSCAPERTOOLS_JL_HOME", "")
+  skip_if_not(nzchar(jl_home), "Set CONSCAPERTOOLS_JL_HOME.")
+
+  # Two 6 x 6 tile centers. The left center holds an ordinary target. In the
+  # right center, the only positive target sits on a cell with zero affinity,
+  # which ConScape prunes from the graph, so no path can reach it.
+  mov <- terra::rast(nrows = 6, ncols = 12, xmin = 0, xmax = 12,
+                     ymin = 0, ymax = 6, vals = 0.5, crs = "EPSG:3857")
+  source <- target <- mov
+  terra::values(source) <- 1
+  terra::values(target) <- 0
+  target[3, 3] <- 1
+  target[3, 9] <- 1
+  mov[3, 9] <- 0
+
+  # A 6-cell buffer lets each tile see the whole landscape, so the summed
+  # tiles must reproduce the untiled run wherever that run has a value.
+  prep <- conscape_prep(centersize = 6, buffer = 6, landmark = 1L,
+                        r_target = target, r_src = source, r_mov = mov,
+                        progress = FALSE)
+  expect_equal(sum(prep$tile_diagnostics$written), 2L)
+
+  expect_no_error(
+    tiled <- run_conscape(conscape_prep = prep, jl_home = jl_home,
+                          out_dir = tempfile("zero-affinity-tiles-"),
+                          distance_scale = 3, progress = FALSE)
+  )
+  expect_true(all(tiled$diagnostics$output_validation$ok))
+  reference <- run_conscape(target_qualities = target, source_qualities = source,
+                            affinities = mov, out_dir = tempfile("zero-affinity-reference-"),
+                            landmark = 1L, jl_home = jl_home, distance_scale = 3,
+                            progress = FALSE)
+  for (metric in c("fcon", "btwn")) {
+    ref <- terra::values(reference[[metric]], mat = FALSE)
+    got <- terra::values(tiled[[metric]], mat = FALSE)
+    keep <- is.finite(ref)
+    expect_gt(sum(keep), 0L)
+    expect_equal(got[keep], ref[keep], tolerance = 1e-6, info = metric)
+  }
+})

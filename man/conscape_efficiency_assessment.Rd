@@ -2,55 +2,86 @@
 % Please edit documentation in R/efficiency_assessment.R
 \name{conscape_efficiency_assessment}
 \alias{conscape_efficiency_assessment}
-\title{Assess ConScape prep workload}
+\title{Compare the workload of prepared tile sets}
 \usage{
 conscape_efficiency_assessment(..., reference = 1L)
 }
 \arguments{
-\item{...}{One or more \code{"ConScapeRtools_prep"} objects. Named arguments are
-used as scenario labels. Unnamed inputs receive labels such as \code{"prep_1"}
-and \code{"prep_2"} in the order supplied.}
+\item{...}{One or more \code{"ConScapeRtools_prep"} objects. Argument names
+become scenario labels; unnamed objects are labeled \code{"prep_1"},
+\code{"prep_2"}, and so on, in the order supplied.}
 
-\item{reference}{Integer or character identifying the reference scenario for
-reduction columns. Defaults to the first supplied prep object.}
+\item{reference}{Position (integer) or label (character) of the scenario
+that the reduction columns compare against. Default \code{1L}, the first prep
+object.}
 }
 \value{
-A data frame with one row per prep object. Reduction columns are proportions
-relative to \code{reference}, so \code{0.25} means a 25 percent reduction.
-}
-\description{
-Summarize tile-level workload proxies from one or more objects created by
-\code{\link[=conscape_prep]{conscape_prep()}}. This is useful for comparing tile designs before
-launching a costly Julia run.
-}
-\details{
-ConScape randomized shortest path calculations scale strongly with the
-number of usable source graph cells and target quality cells in each tile.
-The dominant cost per tile is solving \verb{Z = (I - W) \\ I_target} where the
-number of columns of \code{Z} equals the number of positive target cells. Two
-workload proxies are reported:
+A data frame of class \code{c("ConScapeEfficiencyAssessment", "data.frame")}
+with one row per prep object and these columns:
 \itemize{
-\item \code{estimated_source_target_cells} summarizes the work the ConScape backend
-approximates before coarse graining. It is not a measured runtime or
-peak-memory estimate. For \code{target_mode = "center"} (the new
-default), each tile's backend target raster is restricted to its center
-cells, so this column uses \code{n_positive_move * n_positive_output_target}.
-For \code{target_mode = "full"} (the legacy mode), the full buffered target
-raster is solved, so this column uses \code{n_positive_move * n_positive_target}.
-\item \code{estimated_output_source_target_cells} always uses
-\code{n_positive_move * n_positive_output_target}. It reflects the work that
-\emph{would} be required if center-target windowing were used, regardless of
-the actual target mode of the prep.
+\item \code{scenario}, \code{target_mode}, \code{n_tiles}, \code{landmark}, \code{tile_trim},
+\code{centersize}, \code{buffer}: the label and geometry of each prep object.
+\item \code{tile_cells_total}: cells in all buffered tiles, including \code{NA} padding.
+\item \code{positive_target_cells}, \code{positive_output_target_cells},
+\code{positive_source_cells}, \code{positive_movement_cells}: positive cells
+summed over tiles.
+\item \code{finite_target_cells}, \code{finite_output_target_cells},
+\code{finite_source_cells}, \code{finite_movement_cells}: non-missing cells summed
+over tiles.
+\item \code{max_tile_positive_target_cells}, \code{max_tile_positive_output_target_cells},
+\code{max_tile_positive_movement_cells}: the largest count in any one tile,
+which drives memory per tile.
+\item \code{estimated_source_target_cells}, \code{estimated_output_source_target_cells}:
+the workload proxies described in Details.
+\item \code{target_cell_reduction}, \code{output_target_cell_reduction},
+\code{source_target_work_reduction}, \code{output_source_target_work_reduction}:
+one minus the ratio to the reference scenario. A value of \code{0.25} means 25
+percent less than the reference, and a negative value means more. The
+reference row is always 0, and a column is \code{NA} when the reference value
+is 0.
 }
 
-Likewise, \code{positive_target_cells} reports the count of positive cells in the
-buffered tile's target raster (pre-restriction), and
-\code{positive_output_target_cells} reports the count of positive target cells
-that are written to disk and consumed by the backend. For
-\code{target_mode = "center"}, the two differ; for \code{target_mode = "full"}, they
-are equal.
+\strong{How to read the output.} Look first at \code{source_target_work_reduction},
+which compares the work each design asks ConScape to do. Then check
+\code{max_tile_positive_movement_cells} and
+\code{max_tile_positive_output_target_cells}, because the largest tile sets
+the memory each worker needs. Overlapping buffers count their cells once
+per tile, so totals can exceed the number of cells in the raster.
+}
+\description{
+\code{conscape_efficiency_assessment()} counts the cells that ConScape will
+work on in one or more tile sets from \code{\link[=conscape_prep]{conscape_prep()}}, and reports how
+much each set reduces that work relative to a reference. Use it to compare
+designs, or target modes, before starting a long Julia run.
+}
+\details{
+The cost of a randomized shortest-path solve grows with the number of
+cells in the movement graph and the number of target cells. In each tile,
+the main cost is solving \verb{Z = (I - W) \\ I_target}, where \code{Z} has one
+column per positive target cell. The function sums cell counts from each
+prep object's \code{tile_diagnostics}, using written tiles only, and reports
+two workload proxies:
+\itemize{
+\item \code{estimated_source_target_cells} is the sum over tiles of positive
+movement cells times the targets ConScape actually solves for: the
+center targets under \code{target_mode = "center"}, or all buffered targets
+under \code{target_mode = "full"}.
+\item \code{estimated_output_source_target_cells} is the sum over tiles of positive
+movement cells times positive output targets. Output targets are the
+center cells under \code{"center"} and all buffered targets under \code{"full"}, so
+the two proxies are equal for full-mode preps.
+}
+
+Both proxies count cells before coarse graining. They rank designs by
+relative work and do not predict run time or peak memory.
+
+Similarly, \code{positive_target_cells} counts positive cells in the buffered
+target tiles, and \code{positive_output_target_cells} counts the positive target
+cells written to disk for ConScape. They differ under \code{"center"} and are
+equal under \code{"full"}.
 }
 \examples{
+# Two tiny tile sets that differ only in buffer width.
 r <- terra::rast(nrows = 4, ncols = 4, xmin = 0, xmax = 4,
                  ymin = 0, ymax = 4)
 terra::values(r) <- 1
@@ -66,27 +97,31 @@ prep_b <- conscape_prep(
   r_target = r, r_mov = r, r_src = r,
   clear_dir = TRUE, landmark = 1L, progress = FALSE
 )
-conscape_efficiency_assessment(classic = prep_a, centered = prep_b)
+conscape_efficiency_assessment(no_buffer = prep_a, buffer_1 = prep_b)
 
-\dontrun{
-classic <- conscape_prep(
-  tile_d = 5000,
-  tile_trim = 1000,
-  r_target = habitat,
-  r_mov = affinity,
-  r_src = habitat,
-  clear_dir = TRUE
+\donttest{
+# Full versus center targets on the example landscape.
+habitat <- terra::rast(system.file("extdata", "suitability.asc",
+                                   package = "ConScapeRtools"))
+affinity <- terra::rast(system.file("extdata", "affinity.asc",
+                                    package = "ConScapeRtools"))
+full <- conscape_prep(
+  tile_d = 10800, tile_trim = 2700,
+  asc_dir = tempfile("prep-full-"),
+  r_target = habitat, r_mov = affinity, r_src = habitat,
+  landmark = 10L, target_mode = "full", progress = FALSE
 )
-
-centered <- conscape_prep(
-  centersize = 100,
-  buffer = 20,
-  r_target = habitat,
-  r_mov = affinity,
-  r_src = habitat,
-  clear_dir = TRUE
+center <- conscape_prep(
+  tile_d = 10800, tile_trim = 2700,
+  asc_dir = tempfile("prep-center-"),
+  r_target = habitat, r_mov = affinity, r_src = habitat,
+  landmark = 10L, target_mode = "center", progress = FALSE
 )
-
-conscape_efficiency_assessment(classic = classic, centered = centered)
+conscape_efficiency_assessment(full = full, center = center)
 }
+
+}
+\seealso{
+\code{\link[=conscape_prep]{conscape_prep()}}, \code{\link[=window_design_scenarios]{window_design_scenarios()}}, and
+\code{vignette("v02-tile-design", package = "ConScapeRtools")}.
 }

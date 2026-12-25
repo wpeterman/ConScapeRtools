@@ -1,98 +1,93 @@
 #' Mosaic ConScape tiles into a single raster
 #'
 #' @description
-#' After running [run_conscape()] on tiled landscapes, this function
-#' reassembles one directory of tile-level outputs into a single `SpatRaster`.
-#' Depending on the reduction method, tiles are retained in full or trimmed to
-#' remove overlapping margins, then combined and optionally masked to the
-#' original analysis area.
+#' `mosaic_conscape()` reassembles one folder of tile outputs into a single
+#' `SpatRaster`. [run_conscape()] calls it for every output layer when
+#' `mosaic = TRUE`. Call it yourself after `run_conscape(mosaic = FALSE)`, or
+#' to reassemble tiles with a different mask.
 #'
-#' @param out_dir Directory containing one ConScape output layer. For results
-#'   returned by [run_conscape()], use a path from the canonical `outdirs` map,
-#'   such as `result$outdirs$btwn` or `result$outdirs$fcon`. All `*.asc` and
-#'   `*.tif` files directly in this directory are treated as tiles belonging to
-#'   that surface.
-#' @param mask Optional binary `SpatRaster` indicating regions of the
-#'   landscape that are considered valid (e.g., potential habitat).
-#'   Cells with 0 are set to 0 in the output, and cells with `NA` in the
-#'   mask become `NA` in the output. If provided, it should typically be
-#'   the same mask written by [conscape_prep()].
-#' @param tile_trim Width (in map units) of the overlapping margins. This
-#'   should match the `tile_trim` value stored in the
-#'   `"ConScapeRtools_prep"` object returned by [conscape_prep()], or an
-#'   equivalent value used when creating tiles manually. The margins are
-#'   removed for `method = "mosaic"` and `method = "merge"`. They are retained
-#'   for `method = "sum"` because overlapping buffer cells contain distinct
-#'   contributions that must be added.
-#' @param method Character string indicating how to combine overlapping
-#'   tiles. `"sum"` adds tile values where they overlap, treating `NA` as 0;
-#'   this is the mathematically correct reduction for additive connectivity
-#'   metrics when [conscape_prep()] used `target_mode = "center"`. `"mosaic"`
-#'   averages values where tiles overlap. [run_conscape()] uses this mean for
-#'   additive metrics under `target_mode = "full"` and for all sensitivity or
-#'   elasticity surfaces. `"merge"` fills gaps using the first non-`NA` tile
-#'   encountered and is mainly useful for diagnostics or non-overlapping
-#'   tiles. The default is `"sum"` because the current [conscape_prep()] default
-#'   is `target_mode = "center"`.
-#' @param crs Optional coordinate reference system to assign to the
-#'   merged raster. Can be a proj4string, EPSG code (e.g. `"EPSG:4326"`),
-#'   or a CRS taken from a `SpatRaster`. If `NULL` (default), the CRS of
-#'   the first tile is retained.
-#' @param chunk_size Maximum number of raster sources per reduction batch.
-#'   Batches are reduced recursively using double-precision files. Small
-#'   batches can keep per-tile values and validity masks in memory until
-#'   the batch is combined. A value of 1 uses pairwise reduction (2 sources).
-#'   Smaller batches limit memory pressure but increase temporary-file I/O.
+#' @param out_dir Folder that holds the tiles of one output layer. For results
+#'   from [run_conscape()], use an entry of `result$outdirs`, such as
+#'   `result$outdirs$fcon`. Every `.asc` and `.tif` file directly inside the
+#'   folder is treated as a tile of that layer.
+#' @param mask Optional single-layer `SpatRaster` that marks the cells to
+#'   report, usually the mask written by [conscape_prep()]
+#'   (`file.path(prep$asc_dir, "mask", "mask.asc")`). The reassembled raster
+#'   is multiplied by the mask, so mask cells of 0 become 0 and `NA` cells
+#'   become `NA`. Default `NULL` applies no mask.
+#' @param tile_trim Buffer width in map units. Use the `tile_trim` stored in
+#'   the object returned by [conscape_prep()], which records the effective
+#'   width after rounding. The buffer is removed from each tile before
+#'   combining for `method = "mosaic"` and `method = "merge"`, and kept for
+#'   `method = "sum"`.
+#' @param method How to combine tiles:
+#'
+#'   * `"sum"` (default) adds tile values cell by cell, treating `NA` and other
+#'     non-finite values as 0. Use it for connected habitat and betweenness
+#'     from tiles built with `target_mode = "center"`, the default in
+#'     [conscape_prep()].
+#'   * `"mosaic"` trims the buffer from each tile and averages any cells that
+#'     still overlap. Use it for tiles built with `target_mode = "full"`, and
+#'     for criticality and sensitivity layers.
+#'   * `"merge"` trims the buffer and fills each cell from the first tile that
+#'     has a value there. It is mainly useful for checking tiles or for tiles
+#'     that do not overlap.
+#'
+#'   [run_conscape()] records the right method for each layer in
+#'   `result$diagnostics$mosaic_method`.
+#' @param crs Optional coordinate reference system for the result, given as
+#'   an EPSG string (for example `"EPSG:32617"`), a PROJ or WKT string, or the
+#'   CRS of another `SpatRaster`. Default `NULL` keeps the CRS of the first
+#'   tile.
+#' @param chunk_size Positive integer giving the most tiles combined in one
+#'   step. Larger groups are combined in rounds through temporary
+#'   double-precision files. Smaller values use less memory and more
+#'   temporary files. A value of 1 combines tiles in pairs. Default `64L`.
 #'
 #' @details
-#' For `method = "mosaic"` and `method = "merge"`, `tile_trim` is converted to
-#' rows and columns and applied symmetrically to all sides. To avoid removing
-#' an entire tile, the trim width is capped below half the tile width and
-#' height. For `method = "sum"`, the effective trim is zero so contributions
-#' from neighboring tile buffers are preserved.
+#' # Why the methods differ
 #'
-#' After trimming, tiles are combined into a single `SpatRaster` according to
-#' `method`. Choice of `method` reflects how the per-tile ConScape problem was
-#' posed:
+#' The right method follows from how each tile's problem was posed.
 #'
-#' * `"sum"` adds tile values cell-wise, treating `NA` as 0. This is the
-#'   correct reduction when each cell appears as a *target* in exactly one
-#'   tile (the `target_mode = "center"` case in [conscape_prep()]). Each
-#'   tile contributes the source quality times the sum of target quality
-#'   and proximity over targets in that tile's center
-#'   and similar partial sums for betweenness; summing over tiles recovers the
-#'   full source-to-target sum up to paths that exit the tile buffer.
-#' * `"mosaic"` averages tile values where they overlap (`terra::mosaic` with
-#'   `fun = "mean"`). For additive connectivity metrics, this is the legacy
-#'   reduction for `target_mode = "full"`. Omitted targets and changed graph
-#'   boundaries affect this approximation; its error need not be negative.
-#'   Sensitivity and elasticity surfaces
-#'   are tile-local estimates rather than partial sums, so [run_conscape()]
-#'   also uses this mean reduction for those layers and for tile-local
-#'   criticality. Criticality cannot use center-target sum reduction.
-#' * `"merge"` (`terra::merge`) fills cells with the first non-`NA` tile value
-#'   encountered. Useful for diagnostics and for non-overlapping tiles.
+#' Under `target_mode = "center"`, every cell is a target in exactly one
+#' tile. Each tile output holds the contribution of that tile's center
+#' targets, including contributions that fall on its buffer cells. Adding the
+#' tiles, buffers included, recovers the full source-to-target sums except for
+#' movement that would have left the buffer. Trimming would discard part of
+#' those sums, so `"sum"` keeps the buffers.
 #'
-#' If a `mask` is supplied, the function checks for compatible CRS, then crops
-#' and/or resamples the mosaicked raster to match the mask's extent and
-#' resolution (using nearest-neighbor resampling if needed) before applying
-#' the mask via cell-wise multiplication.
+#' Under `target_mode = "full"`, each tile output is a complete local
+#' estimate, and the estimates are least reliable near the tile edge.
+#' `"mosaic"` and `"merge"` therefore trim `tile_trim` from every side before
+#' combining. With the `tile_trim` stored in the prep object, the trimmed
+#' tiles are exactly the tile centers, which do not overlap, so each cell
+#' takes its value from the tile whose center contains it. The trim is capped
+#' below half the tile width and height so that no tile disappears.
+#' Criticality and sensitivity layers describe changes in a tile-wide summary
+#' rather than partial sums, so they also use `"mosaic"`.
 #'
-#' This function is normally called internally by [run_conscape()] when
-#' `mosaic = TRUE`. For manual post-processing, call [run_conscape()] with
-#' `mosaic = FALSE`, select a layer directory from `result$outdirs`, and use
-#' the corresponding method recorded in `result$diagnostics$mosaic_method`.
+#' # Masking
+#'
+#' When `mask` is supplied, the function checks that the coordinate reference
+#' systems agree, brings the result onto the mask grid (cropping first and
+#' resampling with nearest neighbor only if needed), and multiplies by the
+#' mask. [run_conscape()] converts the zeros in the prep mask to `NA` before
+#' calling this function, so its rasters are `NA` outside habitat.
 #'
 #' @return
-#' A `SpatRaster` representing the combined ConScape surface. Overlapping
-#' margins are retained for `method = "sum"` and trimmed for the other methods.
-#' The optional CRS and mask are applied before the raster is returned.
-#' The result is backed by a temporary GeoTIFF for the current R session.
-#' Use [terra::writeRaster()] to save a durable result outside the tile and
-#' run working directories.
+#' A single-layer `SpatRaster` covering all tiles. It is stored in a temporary
+#' GeoTIFF that lasts for the current R session, so save it with
+#' [terra::writeRaster()] in a folder outside the tile and run folders.
+#'
+#' **How to read the output.** Values have the units of the layer that was
+#' reassembled. With `method = "sum"`, every cell reflects all tiles whose
+#' targets it can reach, so the raster is directly comparable with an untiled
+#' run. Check for seams along tile edges: visible lines usually mean the
+#' buffer is too narrow or the wrong `method` was used.
 #'
 #' @export
 #' @examples
+#' # Reassemble one tiny tile written to a temporary folder.
 #' tile_dir <- tempfile("conscape-output-")
 #' dir.create(tile_dir)
 #' tile <- terra::rast(nrows = 3, ncols = 3)
@@ -152,9 +147,11 @@
 #'                            tile_trim = prep$tile_trim,
 #'                            method    = cs_res$diagnostics$mosaic_method[["fcon"]],
 #'                            crs       = terra::crs(habitat))
-#' plot(c(cs_btwn, cs_fcon))
+#' terra::plot(c(cs_btwn, cs_fcon))
 #' }
-#' @seealso [conscape_prep()], [run_conscape()]
+#' @seealso [conscape_prep()], [run_conscape()], and
+#'   `vignette("v03-validation-performance", package = "ConScapeRtools")`
+#'   for manual reassembly and checks of tiled results.
 #' @author Bill Peterman
 #' @importFrom terra merge
 

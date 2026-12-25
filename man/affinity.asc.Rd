@@ -2,20 +2,37 @@
 % Please edit documentation in R/data.R
 \name{affinity.asc}
 \alias{affinity.asc}
-\title{Sample map with affinities}
+\title{Example movement affinity raster}
 \format{
-A ASC file. Original CRS UTM zone 17N.
+An ESRI ASCII grid (\code{affinity.asc}, with a \code{.prj} projection file)
+that \code{\link[terra:rast]{terra::rast()}} reads as a single-layer \code{SpatRaster}:
+\itemize{
+\item 144 rows by 206 columns of 270 m cells, covering about 38.9 km north to
+south and 55.6 km east to west.
+\item Projected in UTM zone 17N on the WGS84 datum, with units of meters.
+\item Seven distinct affinity values between 0.0625 and 0.5. Most cells
+(about 77 percent) hold 1/3.
+\item 349 missing (\code{NA}) cells, which ConScape treats as absent from the
+movement graph. The same cells are missing in \link{suitability.asc}.
+}
 }
 \description{
-Map representing the affinities (i.e. the likelihood of movement) across
-each pixel in an area.
+A raster of movement affinities for the example landscape used throughout
+the help pages and vignettes. Each cell holds the relative ease of moving
+into or through it, so larger values mean easier movement. Supply it as
+\code{r_mov} in \code{\link[=conscape_prep]{conscape_prep()}} and \code{\link[=tile_design]{tile_design()}}, or as \code{affinities} in
+\code{\link[=run_conscape]{run_conscape()}}.
 }
 \examples{
-(f <- system.file("extdata", "affinity.asc", package = "ConScapeRtools"))
-r <- terra::rast(f)
-terra::plot(r)
+f <- system.file("extdata", "affinity.asc", package = "ConScapeRtools")
+affinity <- terra::rast(f)
+affinity
+terra::freq(affinity)   # cells in each affinity class
+terra::plot(affinity, main = "Movement affinity")
 
 }
 \seealso{
-\link{suitability.asc} \cr
+\link{suitability.asc} for the matching habitat-quality raster, and
+\code{vignette("v01-getting-started", package = "ConScapeRtools")} for an
+analysis that uses both.
 }
